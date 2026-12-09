@@ -95,11 +95,17 @@ def test_scrape_archives_from_env_var(runner, tmp_path, monkeypatch):
     assert (archive / f"{REPORT_ID}.json").exists()
 
 
-def test_scrape_with_no_archive_configured_writes_only_data_dir(runner, monkeypatch):
+def test_scrape_with_no_archive_configured_writes_only_the_data_dir(runner, monkeypatch):
+    """A scrape writes into the data dir and nowhere else.
+
+    The data dir holds the whole history: the db, the raw JSON, the link archive,
+    and the mirrored pages. `--archive-dir` is the only way anything escapes it.
+    """
     monkeypatch.delenv("SHOTLEDGER_ARCHIVE_DIR", raising=False)
     result = runner.invoke("scrape", SHARE_URL_LOCAL)
     assert result.exit_code == 0, result.output
-    assert sorted(p.name for p in runner.data_dir.iterdir()) == ["raw", "shotledger.db"]
+    assert sorted(p.name for p in runner.data_dir.iterdir()) == [
+        "links.csv", "links.jsonl", "mirror", "raw", "shotledger.db"]
 
 
 def test_scrape_then_list_and_analyze_end_to_end(runner):

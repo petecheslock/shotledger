@@ -1,0 +1,70 @@
+{% extends "base.html.jinja" %}
+{% block title %}Mirrors — ShotLedger{% endblock %}
+{% block content %}
+<h1 style="font-size:1.3rem">Mirrored report pages</h1>
+<p class="muted">TrackMan's own report UI, reading the JSON you archived. These pages
+open with no network and after the share link stops working — which is the only thing
+you cannot recover once a link expires. Videos are the exception: TrackMan never serves
+them without a login.</p>
+
+<div class="toolbar">
+  <button class="primary" id="build" onclick="buildMirrors()">Mirror what's missing</button>
+  <span id="status" class="muted"></span>
+</div>
+
+{% if not app_copied %}
+<div class="panel">
+  <h2>No app copy yet</h2>
+  <p class="muted">Run <code>shotledger mirror</code> once to copy the report app
+  (its HTML, JS and CSS, about 2.5 MB) into <code>data/mirror/app</code>.</p>
+</div>
+{% endif %}
+
+<div class="panel">
+  <h2>{{ mirrors | length }} report{{ 's' if mirrors | length != 1 }}</h2>
+  {% if mirrors %}
+  <table>
+    <tr><th class="left">Report</th><th class="left">Open locally</th>
+        <th class="left">Archived JSON</th></tr>
+    {% for row in mirrors %}
+    <tr>
+      <td class="left">{{ row.report_id }}</td>
+      <td class="left">{% if row.mirrored %}<a class="clublink" href="{{ row.url }}">{{ row.url }}</a>
+        {% else %}<span class="muted">no page yet</span>{% endif %}</td>
+      <td class="left">{% if row.has_json %}<span class="ok">yes</span>
+        {% else %}<span class="err">page only — the JSON is gone</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">Nothing mirrored yet. Scraping a report builds its page;
+  <code>shotledger mirror</code> builds pages for everything already in
+  <code>data/raw</code>.</p>
+  {% endif %}
+</div>
+
+<p class="muted">To take the archive with you: copy <code>data/mirror</code> and run
+<code>shotledger mirror --serve</code> against it, or serve the folder with any static
+server. Opening the files directly shows the page but not the report, because browsers
+will not let a <code>file://</code> page read its own scripts' data.</p>
+{% endblock %}
+{% block plots %}
+<script>
+  async function buildMirrors() {
+    const status = document.getElementById("status");
+    status.textContent = "copying the app and writing pages …";
+    document.getElementById("build").disabled = true;
+    try {
+      const resp = await fetch("/api/reports/mirror", {method: "POST"});
+      const body = await resp.json();
+      status.innerHTML = resp.ok
+        ? `<span class="ok">mirrored ${body.mirrored} report(s)</span>`
+        : `<span class="err">${body.detail || resp.status}</span>`;
+      if (resp.ok) setTimeout(() => location.reload(), 800);
+    } catch (e) {
+      status.innerHTML = `<span class="err">${e}</span>`;
+    }
+    document.getElementById("build").disabled = false;
+  }
+</script>
+{% endblock %}

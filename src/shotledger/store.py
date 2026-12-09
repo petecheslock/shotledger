@@ -1,8 +1,9 @@
 """SQLite storage: a growing database of shots, appendable per report."""
 
+import json
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -18,7 +19,11 @@ CREATE TABLE IF NOT EXISTS reports (
     ball_type TEXT,
     altitude REAL,
     temperature REAL,
-    shot_count INTEGER
+    shot_count INTEGER,
+    -- link history: kept even when the share link itself stops resolving
+    first_seen_at TEXT,
+    last_seen_at TEXT,
+    link_status TEXT
 );
 CREATE TABLE IF NOT EXISTS shots (
     report_id TEXT NOT NULL,
@@ -47,6 +52,10 @@ CREATE INDEX IF NOT EXISTS idx_shots_club ON shots (club);
 # from them; raw JSON archives still contain everything).
 _DROPPED_COLUMNS = {"facility"}
 
+# Added after the first release: the link archive (when we first saw a report,
+# when its share URL last resolved, and whether it still does).
+_REPORT_COLUMNS = {"first_seen_at": "TEXT", "last_seen_at": "TEXT", "link_status": "TEXT"}
+
 
 class Store:
     def __init__(self, db_path: Path):
@@ -60,19 +69,23 @@ class Store:
     def _migrate(conn):
         """Add columns introduced after a DB was created; drop retired ones.
 
-        The raw JSON archives are the source of truth, so a migrated or
-        rebuilt database always matches the current shot schema.
+        The raw JSON archives are the source of truth for shots, so a migrated
+        or rebuilt database always matches the current shot schema.
         """
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(shots)")}
+        shots = {row[1] for row in conn.execute("PRAGMA table_info(shots)")}
         desired = [c for c in SHOT_COLUMNS if c not in _DROPPED_COLUMNS]
         sql_types = {"club_category": "TEXT", "handedness": "TEXT"}
         for column in desired:
-            if column not in existing:
+            if column not in shots:
                 conn.execute(f"ALTER TABLE shots ADD COLUMN {column} "
                              f"{sql_types.get(column, 'REAL')}")
         for column in _DROPPED_COLUMNS:
-            if column in existing:
+            if column in shots:
                 conn.execute(f"ALTER TABLE shots DROP COLUMN {column}")
+        reports = {row[1] for row in conn.execute("PRAGMA table_info(reports)")}
+        for column, sql_type in _REPORT_COLUMNS.items():
+            if column not in reports:
+                conn.execute(f"ALTER TABLE reports ADD COLUMN {column} {sql_type}")
 
     def _conn(self):
         return sqlite3.connect(self.db_path)
@@ -112,17 +125,25 @@ class Store:
             )
 
     def rebuild_from_raw(self, raw_dir: Path) -> int:
-        """Re-derive all shots from archived raw report JSON files."""
+        """Re-derive all shots from archived raw report JSON files.
+
+        The raw JSON has no share URL and no scrape timestamp, so whatever the
+        database already knew about a report is carried over: rebuilding is how
+        you recover shots, and it must never cost you the link history.
+        """
         total = 0
+        known = self.report_metadata()
         for path in sorted(Path(raw_dir).glob("*.json")):
-            import json
             payload = json.loads(path.read_text())
             rows = parse_report(payload, ball_type=None, altitude=None, temperature=None)
             report_id = payload.get("Id") or path.stem
             session_dates = sorted({r["session_date"] for r in rows if r["session_date"]})
+            previous = known.get(report_id, {})
             self.upsert_report(
-                report_id, session_date=session_dates[-1] if session_dates else None,
-                shot_count=len(rows),
+                report_id, url=previous.get("url"), fetched_at=previous.get("fetched_at"),
+                session_date=session_dates[-1] if session_dates else previous.get("session_date"),
+                ball_type=previous.get("ball_type"), altitude=previous.get("altitude"),
+                temperature=previous.get("temperature"), shot_count=len(rows),
             )
             self.append_shots(rows)
             total += len(rows)
@@ -134,6 +155,32 @@ class Store:
         with self._conn() as conn:
             return pd.read_sql_query(
                 "SELECT * FROM reports ORDER BY session_date, report_id", conn)
+
+    def report_metadata(self) -> dict:
+        """Stored metadata per report id (what the link archive is made of)."""
+        columns = ["report_id", "url", "fetched_at", "session_date", "ball_type",
+                   "altitude", "temperature", "shot_count", "first_seen_at",
+                   "last_seen_at", "link_status"]
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT {', '.join(columns)} FROM reports").fetchall()
+        return {row[0]: dict(zip(columns, row)) for row in rows}
+
+    def mark_link_seen(self, report_id: str, status: str, seen_at: str | None = None,
+                       mark_alive: bool = True):
+        """Record that a stored share link was checked (still alive or expired)."""
+        if mark_alive:
+            seen_at = seen_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE reports SET last_seen_at = ?, link_status = ?
+                   WHERE report_id = ?""",
+                (seen_at, status, report_id))
+
+    def set_first_seen_at(self, report_id: str, first_seen_at: str):
+        with self._conn() as conn:
+            conn.execute("UPDATE reports SET first_seen_at = ? WHERE report_id = ?",
+                         (first_seen_at, report_id))
 
     def load_shots(self, scope: str = "all", since: str | None = None,
                    club: str | None = None) -> pd.DataFrame:

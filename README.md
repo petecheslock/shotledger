@@ -38,6 +38,11 @@ uv run shotledger serve        # → http://127.0.0.1:8321
   circle overlaid on the landing pattern, raw-vs-robust spread, and improvement
   per club across sessions
 - **Shots** — filterable, sortable shot table + CSV export
+- **Links** — every share URL you've scraped, when you first got it, whether it still
+  opens, and what's archived locally; **Check links** re-opens them all, and the table
+  downloads as `links.csv` or `links.jsonl`
+- **Mirrors** — report pages that open in TrackMan's own UI from your archived JSON,
+  after the share link stops working
 - **Scrape** — paste one or many TrackMan share URLs and hit Scrape; results appear
   per URL with a link into the fresh session. Re-pasting an old URL is safe (idempotent).
 
@@ -81,6 +86,18 @@ uv run shotledger trends
 
 # 5. Rebuild the database from archived raw JSON if it ever gets corrupted
 uv run shotledger rebuild
+
+# 6. The share links behind the history, as CSV/JSONL you can commit or diff
+uv run shotledger list --urls                 # report, date, link, status
+uv run shotledger list --csv reports.csv      # same table, exported
+uv run shotledger archive-links               # rewrite data/links.{csv,jsonl}
+uv run shotledger archive-links --check       # re-open every link and record it
+uv run shotledger archive-links --check --unknown   # …only the unchecked ones
+
+# 7. Offline copies of the report pages, for everything already in data/raw
+uv run shotledger mirror                      # whatever is missing
+uv run shotledger mirror --all                # rebuild every page
+uv run shotledger mirror --serve              # open them without the dashboard
 ```
 
 ## Configuration
@@ -95,6 +112,7 @@ Everything is configured by environment variable or flag; there is no config fil
 | Bind address | `SHOTLEDGER_HOST` | `serve --host` | `127.0.0.1` | Keep it loopback unless you've added auth |
 | Port | `SHOTLEDGER_PORT` | `serve --port` | `8321` | |
 | Reports API URL | `SHOTLEDGER_API_URL` | — | TrackMan's API | Override for tests/mocks |
+| Mirror report pages | `SHOTLEDGER_MIRROR` | `scrape --no-mirror` | `auto` | `auto` saves an offline copy of each report page while scraping (off unless the reports API really is TrackMan's); `on` / `off` force it |
 
 Env vars are read at process start, so restart after changing one. `SHOTLEDGER_DATA_DIR`
 is read before argument parsing, which is why the container can set it without a flag.
@@ -126,6 +144,35 @@ Behaviour worth knowing:
   against the current directory — use absolute paths in Docker.
 - Re-scraping a report rewrites its archive file with the same content (idempotent).
 - The `--archive-dir` flag overrides `SHOTLEDGER_ARCHIVE_DIR` for that scrape.
+
+### When the share links expire
+
+TrackMan share URLs stop working, and a report you cannot open is a session you cannot
+re-scrape. Two things keep the history readable:
+
+**The link archive** (`/links`, `shotledger archive-links`) keeps every URL you've ever
+scraped next to the date it was first archived and whether it still resolves. A scrape
+refreshes it; `--check` re-opens each link and records the result. A link that once
+resolved is never downgraded to *expired* by a later failed check — knowing a URL worked
+is the more useful fact — and `last_seen_at` keeps the day it worked. `links.jsonl` is
+one report per line, so archives from two machines merge by report id
+(`archive.merge_links_jsonl`) instead of fighting in a merge conflict.
+
+**The mirror** (`/mirrors`, `shotledger mirror`) saves a page that runs TrackMan's own
+report UI against your archived JSON: the app shell and its bundles are copied once into
+`data/mirror/app/`, every TrackMan API host in them is rewritten to a same-origin prefix
+ShotLedger serves, and each report page carries its payload inline. Open `/<report-id>`
+from the dashboard, or `shotledger mirror --serve` for the folder on its own.
+
+- **The JSON is what's preserved.** If `data/raw/<report-id>.json` exists, the mirror
+  page can always be rebuilt; the page itself is generated state.
+- **Impact videos are not mirrored.** TrackMan will not serve them without a login, so a
+  mirrored report has every number and chart, and no swing video.
+- **The mirror is skipped when the reports API isn't TrackMan's** (`SHOTLEDGER_API_URL`
+  pointed at a mock or a proxy), so tests and alternate setups never copy someone
+  else's app shell — `SHOTLEDGER_MIRROR=off` forces it off, `=on` forces it on.
+- Reports scraped before URLs were stored still appear, with a share URL rebuilt from the
+  report id and the normalization settings on file, marked as such.
 
 ## What you get
 
@@ -191,6 +238,12 @@ the same data is served at `GET /api/dispersion/window`.
 - `data/raw/<report-id>.json` — verbatim API responses (source of truth)
 - `data/shotledger.db` — SQLite: `reports` + `shots` tables, append per scrape
 - `data/prefs.json` — your dashboard view preferences
+- `data/links.csv` / `data/links.jsonl` — every share URL you've scraped, with the
+  date it was first archived and whether it still opens. Rewritten after each scrape;
+  the JSONL is one report per line so two machines' archives merge cleanly in git
+- `data/mirror/` — the copied TrackMan report app (`app/`) and one page per report,
+  which opens that report from `data/raw` with no link and no login. Generated state:
+  delete it and `shotledger mirror` rebuilds it
 - `<archive-dir>/<report-id>.json` — optional long-term copy of the raw JSON
   (`SHOTLEDGER_ARCHIVE_DIR`, see [Configuration](#configuration))
 - `output/<run>/` — charts and CSVs (gitignored, regenerable)

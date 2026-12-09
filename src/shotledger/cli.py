@@ -39,27 +39,38 @@ def main(ctx, data_dir, output_dir):
 @click.option("--archive-dir", type=click.Path(path_type=Path), default=None,
               help="Also write the raw report JSON here, for long-term storage "
                    "outside the data dir (default $SHOTLEDGER_ARCHIVE_DIR).")
+@click.option("--no-mirror", is_flag=True,
+              help="Skip saving the offline copy of the report page.")
 @click.pass_context
-def scrape(ctx, share_url, api_url, archive_dir):
+def scrape(ctx, share_url, api_url, archive_dir, no_mirror):
     """Fetch a TrackMan share report and append its shots to the database."""
+    from .archive import archive_links
     from .ingest import ingest, IngestError
     from .config import resolve_archive_dir
     archive = resolve_archive_dir(archive_dir)
     click.echo("Fetching report ...")
     try:
         result = ingest(share_url, data_dir=ctx.obj["data_dir"], api_url=api_url,
-                        archive_dir=archive)
+                        archive_dir=archive, mirror=not no_mirror)
     except IngestError as exc:
         raise click.ClickException(str(exc))
+    # The link list is part of the history: keep it current after every scrape.
+    archive_links(Store(ctx.obj["data_dir"] / "shotledger.db"), ctx.obj["data_dir"])
     click.echo(f"Stored {result.shot_count} shots from {result.session_date or 'unknown date'} "
                f"across {len(result.clubs)} club groups: {', '.join(result.clubs)}")
     click.echo(f"Report {result.report_id}")
     click.echo(f"Database: {ctx.obj['data_dir'] / 'shotledger.db'}")
+    if result.mirror_path:
+        click.echo(f"Mirrored page: {result.mirror_path}")
 
 
 @main.command("list")
+@click.option("--urls", "show_urls", is_flag=True,
+              help="Show the share URL for each report (wrapped if long).")
+@click.option("--csv", "csv_out", type=click.Path(path_type=Path), default=None,
+              help="Also write the report list (with urls) here.")
 @click.pass_context
-def list_reports(ctx):
+def list_reports(ctx, show_urls, csv_out):
     """Show stored reports, newest session first."""
     store = Store(ctx.obj["data_dir"] / "shotledger.db")
     reports = store.list_reports()
@@ -67,8 +78,84 @@ def list_reports(ctx):
         click.echo("No reports stored yet. Run: shotledger scrape <share-url>")
         return
     reports = reports.sort_values("session_date", ascending=False)
+    if csv_out:
+        reports.to_csv(csv_out, index=False)
+        click.echo(f"Wrote {csv_out}")
+    if show_urls:
+        for _, row in reports.iterrows():
+            click.echo(f"{row['session_date'] or '?'}  {row['shot_count'] or 0:>4} shots  "
+                       f"{row['report_id']}  {row['url'] or '(no url stored)'}")
+        return
     click.echo(reports[["session_date", "report_id", "shot_count", "ball_type"]]
                .to_string(index=False))
+
+
+@main.command("archive-links")
+@click.option("--check", is_flag=True,
+              help="Open every stored link and record whether it still resolves.")
+@click.option("--unknown", is_flag=True,
+              help="With --check, only test links never checked before.")
+@click.option("--out", "out_dir", type=click.Path(path_type=Path), default=None,
+              help="Where to write links.csv / links.jsonl (default: the data dir).")
+@click.pass_context
+def archive_links_cmd(ctx, check, unknown, out_dir):
+    """Save the history of every TrackMan share URL you've scraped.
+
+    Writes links.csv (spreadsheet) and links.jsonl (one JSON object per report, so
+    archives from different machines merge cleanly) into the data dir, and prints
+    the table. Runs offline unless you pass --check.
+    """
+    from .archive import archive_links
+    data_dir = out_dir or ctx.obj["data_dir"]
+    store = Store(ctx.obj["data_dir"] / "shotledger.db")
+    try:
+        df = archive_links(store, data_dir, check=check, only_unknown=unknown)
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+    if df.empty:
+        click.echo("No reports stored yet. Run: shotledger scrape <share-url>")
+        return
+    click.echo(df[["first_seen_at", "session_date", "report_id", "link_status",
+                   "shots_archived", "url"]].to_string(index=False))
+    click.echo(f"\nWrote {Path(data_dir) / 'links.csv'} and links.jsonl")
+    if check:
+        click.echo(f"{(df['link_status'] == 'alive').sum()} alive · "
+                   f"{(df['link_status'] == 'expired').sum()} expired")
+
+
+@main.command()
+@click.option("--serve", is_flag=True,
+              help="Serve data/mirror over HTTP instead of building pages.")
+@click.option("--host", default="127.0.0.1", help="With --serve: bind address.")
+@click.option("--port", default=8322, type=int, help="With --serve: port.")
+@click.option("--all", "rebuild_all", is_flag=True,
+              help="Rewrite every page, not just the ones that are missing.")
+@click.pass_context
+def mirror(ctx, serve, host, port, rebuild_all):
+    """Save local copies of the TrackMan report pages, readable without the links.
+
+    Each page runs TrackMan's own report UI against the JSON in your data dir, so
+    a session still opens after its share URL expires. Videos are the exception:
+    TrackMan does not serve them without a login.
+    """
+    from .mirror import mirror_all, serve_as_file
+    data_dir = ctx.obj["data_dir"]
+    if serve:
+        try:
+            serve_as_file(data_dir / "mirror", host=host, port=port)
+        except OSError as exc:
+            raise click.ClickException(f"Could not serve {data_dir / 'mirror'}: {exc}")
+        return
+    try:
+        pages = mirror_all(data_dir, only_missing=not rebuild_all)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc))
+    if not pages:
+        click.echo(f"Nothing to mirror: no unmirrored reports in {data_dir / 'raw'}.")
+        return
+    click.echo(f"Mirrored {len(pages)} report page(s) into {data_dir / 'mirror'}")
+    click.echo(f"Open one: shotledger mirror --serve  "
+               f"(or run 'shotledger serve' and visit /mirrors)")
 
 
 @main.command()

@@ -9,8 +9,11 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from .. import figures
+from ..archive import archive_links, build_records
 from ..columns import ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS, resolve_columns
+from ..mirror import mirrored_report_ids
 from ..stats import club_history, club_stats
+from ..urlutil import parse_share_url
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
@@ -20,8 +23,12 @@ def _cols_param(request: Request):
     return [c for c in raw.split(",") if c] if raw else None
 
 
+def _data_dir(request: Request) -> Path:
+    return Path(request.app.state.data_dir)
+
+
 def _prefs_path(request: Request) -> Path:
-    return Path(request.app.state.data_dir) / "prefs.json"
+    return _data_dir(request) / "prefs.json"
 
 
 def _prefs(request: Request) -> dict:
@@ -132,6 +139,52 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         from ..api import _csv_response
         return _csv_response(load_shots_fn(request), "shots.csv")
 
+    @app.get("/links.csv")
+    def links_csv(request: Request):
+        """Every stored share link, as a spreadsheet."""
+        from ..api import _csv_response
+        return _csv_response(archive_links(store_fn(), _data_dir(request)), "links.csv")
+
+    @app.get("/links.jsonl")
+    def links_jsonl(request: Request):
+        """The same rows as JSON Lines: one report per line, git-merge friendly."""
+        from fastapi.responses import PlainTextResponse
+        records = build_records(store_fn(), _data_dir(request))
+        body = "".join(json.dumps(r.as_dict(), ensure_ascii=False) + "\n"
+                       for r in records)
+        return PlainTextResponse(body, media_type="application/x-ndjson",
+                                 headers={"content-disposition":
+                                          'attachment; filename="links.jsonl"'})
+
+    @app.get("/links", response_class=HTMLResponse)
+    def links_page(request: Request):
+        """The link archive: what to open, when we got it, whether it still opens."""
+        data_dir = _data_dir(request)
+        records = build_records(store_fn(), data_dir)
+        mirrored = set(mirrored_report_ids(data_dir / "mirror"))
+        return templates.TemplateResponse(request, "links.html.jinja", {
+            "links": [r.as_dict() for r in records],
+            "mirrored": mirrored,
+            # Where a session can be opened with no link at all: the mirror page.
+            "local_copy": {r.report_id: f"/{r.report_id}" for r in records
+                           if r.report_id in mirrored},
+            "expired": [r for r in records if r.link_status == "expired"],
+            "missing": [r for r in records if r.shots_archived != "yes"],
+            "active": "links",
+        })
+
+    @app.post("/api/links/check")
+    def api_links_check(request: Request):
+        """Re-open every stored link and record which ones still resolve."""
+        from ..api import _check_origin
+        _check_origin(request)
+        only_unknown = request.query_params.get("unknown") == "1"
+        df = archive_links(store_fn(), _data_dir(request), check=True,
+                           only_unknown=only_unknown)
+        return {"checked": len(df),
+                "alive": int((df["link_status"] == "alive").sum()) if not df.empty else 0,
+                "expired": int((df["link_status"] == "expired").sum()) if not df.empty else 0}
+
     @app.get("/dispersion", response_class=HTMLResponse)
     def dispersion_page(request: Request):
         from ..dispersion import (GLOSSARY, aim_window, aim_zone, dispersion_history,
@@ -190,6 +243,8 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             from ..api import _error_page
             return _error_page(f"No stored shots for report {report_id}.")
         stats = club_stats(shots)
+        data_dir = _data_dir(request)
+        mirrored = (data_dir / "mirror" / f"{report_id}.html").exists()
         return templates.TemplateResponse(request, "report.html.jinja", {
             "report_id": report_id,
             "shots_n": len(shots),
@@ -197,8 +252,30 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "stats": stats.to_dict(orient="records"),
             "fairway": figures.fairway_dispersion(shots),
             "distance_fig": figures.distance_box(shots),
+            "link": _report_link(store_fn(), report_id, mirrored=mirrored),
             "active": "overview",
         })
+
+
+def _report_link(store, report_id: str, mirrored: bool) -> dict:
+    """What to offer for one session: the live link, its status, and the local copy.
+
+    With no URL stored — a report scraped from a bare id, or rebuilt from raw JSON
+    — rebuild one from the normalization settings we have, and say so.
+    """
+    meta = store.report_metadata().get(report_id, {})
+    stored = meta.get("url") or ""
+    url = stored
+    inferred = False
+    if not url:
+        try:
+            url = parse_share_url(report_id).share_url()
+            inferred = True
+        except ValueError:
+            url = ""
+    return {"url": url, "stored": stored, "inferred": inferred,
+            "status": meta.get("link_status"), "first_seen": meta.get("first_seen_at"),
+            "mirrored": mirrored}
 
 
 def _display_shots(df: pd.DataFrame, columns: list[str]):

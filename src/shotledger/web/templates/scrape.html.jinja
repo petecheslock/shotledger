@@ -32,7 +32,8 @@
         const body = await resp.json();
         if (resp.ok) {
           li.innerHTML += `<span class="ok">${body.shot_count} shots · ${body.session_date} · ` +
-            `${body.clubs.join(", ")} — <a href="/report/${body.report_id}">view</a></span>`;
+            `${body.clubs.join(", ")} — <a href="/report/${body.report_id}">view</a>` +
+            (body.mirror ? ` · <a href="${body.mirror}">mirrored</a>` : "") + `</span>`;
         } else {
           li.innerHTML += `<span class="err">${body.detail || resp.status}</span>`;
         }

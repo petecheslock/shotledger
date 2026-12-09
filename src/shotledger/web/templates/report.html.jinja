@@ -2,7 +2,17 @@
 {% block title %}Session {{ session_date }} — ShotLedger{% endblock %}
 {% block content %}
 <h1 style="font-size:1.3rem">Session {{ session_date }} <span class="muted" style="font-size:.9rem">({{ shots_n }} shots)</span></h1>
-<p class="muted">Report {{ report_id }}</p>
+<p class="muted">Report {{ report_id }}
+  {% if link.url %} · <a href="{{ link.url }}" rel="noreferrer" target="_blank">TrackMan
+    report</a>{% if link.inferred %} <span class="muted">(rebuilt from the report id —
+    no URL was stored for this scrape)</span>{% endif %}
+    {% if link.status == 'alive' %}<span class="ok">(live)</span>
+    {% elif link.status == 'expired' %}<span class="err">(expired)</span>{% endif %}
+  {% endif %}
+  {% if link.mirrored %} · <a href="/{{ report_id }}">mirrored copy</a>
+  {% else %} · <span class="muted">not mirrored yet</span>{% endif %}
+  {% if link.first_seen %} · <span class="muted">archived {{ link.first_seen }}</span>{% endif %}
+</p>
 <div class="panel">
   <h2>Club stats for this session</h2>
   <table>

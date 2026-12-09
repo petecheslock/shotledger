@@ -9,6 +9,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .ingest import IngestError, IngestResult
+from .mirror import (mirror_all, mirror_page_url, mirrored_report_ids,
+                     report_payload_path)
 from .stats import club_history, club_stats
 from .store import Store
 
@@ -97,7 +99,23 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 
     @app.get("/api/reports")
     def api_reports():
-        return _records(store().list_reports())
+        rows = _records(store().list_reports())
+        pages = set(mirrored_report_ids(data_dir / "mirror"))
+        for row in rows:
+            report_id = row.get("report_id")
+            # Only a report with a mirror page can actually be opened offline.
+            row["mirror"] = mirror_page_url(report_id) if report_id in pages else None
+        return rows
+
+    @app.post("/api/reports/mirror")
+    def api_mirror_all(request: Request):
+        """Build the offline report pages for everything already archived."""
+        _check_origin(request)
+        try:
+            pages = mirror_all(data_dir, only_missing=True)
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc))
+        return {"mirrored": len(pages), "reports": [p.stem for p in pages]}
 
     @app.post("/api/reports", status_code=201)
     def api_scrape(req: ScrapeRequest, request: Request):
@@ -109,17 +127,57 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
             result: IngestResult = ingest_fn(url, archive_dir=app.state.archive_dir)
         except IngestError as exc:
             raise HTTPException(400, str(exc))
+        _refresh_link_archive(data_dir)
         return {"report_id": result.report_id, "shot_count": result.shot_count,
-                "session_date": result.session_date, "clubs": result.clubs}
+                "session_date": result.session_date, "clubs": result.clubs,
+                # Only when the page really was written: a scrape against a mock, or
+                # with mirroring off, has nothing to link to.
+                "mirror": mirror_page_url(result.report_id) if result.mirror_path else None}
 
     # ------------------------------------------------------------------
     # Pages
     # ------------------------------------------------------------------
 
+    # The mirror's routes: the copied app, the API tree it talks to, and the
+    # /mirrors page. Nothing here is a catch-all — the mirror prefixes are fixed —
+    # so nothing shadows a ShotLedger route wherever it is registered.
+    from .web.mirror import register_mirror
+    register_mirror(app, lambda: data_dir)
+
     from .web.pages import register_pages
     register_pages(app, store, load_shots)
 
+    # ------------------------------------------------------------------
+    # Mirrored report pages live at the root, one per report id, exactly like
+    # TrackMan's own `/?r=<id>`: the copied app reads its report id from the URL
+    # path and query, and a path segment can't contain "/" so ids are safe here.
+    # Registered last: it can never cover a ShotLedger route.
+    # ------------------------------------------------------------------
+    @app.get("/{report_id}", response_class=HTMLResponse, include_in_schema=False)
+    def mirrored_report_page(report_id: str):
+        if report_payload_path(data_dir, report_id) is None:
+            return _error_page(f"No mirrored report “{report_id}”. Run "
+                               f"<code>shotledger mirror</code> to build the pages "
+                               f"from your archived JSON.", 404)
+        from .mirror import report_file
+        page = report_file(data_dir / "mirror", report_id)
+        if not page.exists():
+            return _error_page(f"Report {report_id} is archived, but its mirror page "
+                               f"is not. Run <code>shotledger mirror</code>.", 404)
+        return HTMLResponse(page.read_text())
+
     return app
+
+
+def _refresh_link_archive(data_dir: Path):
+    """Rewrite `links.csv` / `links.jsonl` after a scrape.
+
+    Cheap and offline, and it means the link history is on disk even when you
+    only ever scrape from the CLI. A failure here is reported as a header by the
+    dashboard's own error handling, never a lost scrape.
+    """
+    from .archive import archive_links
+    archive_links(Store(data_dir / "shotledger.db"), data_dir)
 
 
 def _records(df: pd.DataFrame):

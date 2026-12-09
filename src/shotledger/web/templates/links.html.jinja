@@ -1,0 +1,88 @@
+{% extends "base.html.jinja" %}
+{% block title %}Links — ShotLedger{% endblock %}
+{% block content %}
+<h1 style="font-size:1.3rem">Share links</h1>
+<p class="muted">Every TrackMan link you scraped, with the report id it opens, when you
+first archived it, and whether the live link still resolves. Share links can expire at
+any time — the shots are safe in <code>raw/</code>, and this is the list that says which
+links you can still open.</p>
+
+<div class="toolbar">
+  <a href="/links.csv">Download CSV</a>
+  <a href="/links.jsonl">Download JSON Lines</a>
+  <button class="primary" id="check" onclick="checkLinks()">Check live links</button>
+  <button id="checkUnknown" onclick="checkLinks(1)">Check unchecked only</button>
+  <span id="status" class="muted"></span>
+</div>
+
+{% if expired %}
+<div class="panel">
+  <h2 class="err">{{ expired | length }} link{{ 's' if expired | length != 1 }} no longer resolve{{ 's' if expired | length == 1 }}</h2>
+  <p class="muted">Nothing to do — the shots are archived and the mirror pages still open.
+  This is just what you lose: the live TrackMan page and its impact videos.</p>
+</div>
+{% endif %}
+{% if missing %}
+<div class="panel">
+  <h2>{{ missing | length }} report{{ 's' if missing | length != 1 }} with JSON but no shots</h2>
+  <p class="muted">Raw JSON is archived but no shots are stored. Run
+  <code>shotledger rebuild</code> to re-derive them.</p>
+</div>
+{% endif %}
+
+<div class="panel">
+  <h2>{{ links | length }} report{{ 's' if links | length != 1 }}</h2>
+  <div style="overflow-x:auto">
+  <table>
+    <tr><th class="left">Session</th><th class="left">Report</th><th class="left">Link</th>
+        <th>Shots</th><th class="left">First archived</th><th class="left">Live link</th>
+        <th class="left">Local copy</th></tr>
+    {% for row in links %}
+    <tr>
+      <td class="left">{{ row.session_date or '—' }}</td>
+      <td class="left"><a class="clublink" href="/report/{{ row.report_id }}">{{ row.report_id }}</a></td>
+      <td class="left">{% if row.url %}
+        <a href="{{ row.url }}" rel="noreferrer" target="_blank" title="{{ row.url }}">
+          {{ row.url | truncate(58, true) }}</a>
+        {% else %}<span class="muted">scraped from a bare id</span>{% endif %}</td>
+      <td>{{ row.shot_count if row.shot_count is not none else '—' }}</td>
+      <td class="left muted">{{ row.first_seen_at or '—' }}</td>
+      <td class="left">
+        {% if row.link_status == 'alive' %}<span class="ok">alive</span>
+        {% elif row.link_status == 'expired' %}<span class="err">expired</span>
+        {% else %}<span class="muted">unchecked</span>{% endif %}
+        {% if row.last_seen_at %}<span class="muted"> {{ row.last_seen_at }}</span>{% endif %}</td>
+      <td class="left">
+        {% if row.report_id in local_copy %}<a href="{{ local_copy[row.report_id] }}">mirrored</a>
+        {% elif row.shots_archived == 'yes' %}<span class="muted">JSON only</span>
+        {% else %}<span class="err">not archived</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block plots %}
+<script>
+  async function checkLinks(unknownOnly) {
+    const status = document.getElementById("status");
+    status.textContent = "opening each stored link … this takes a moment";
+    document.getElementById("check").disabled = true;
+    document.getElementById("checkUnknown").disabled = true;
+    try {
+      const resp = await fetch("/api/links/check" + (unknownOnly ? "?unknown=1" : ""),
+        {method: "POST"});
+      const body = await resp.json();
+      if (!resp.ok) { status.innerHTML = `<span class="err">${body.detail || resp.status}</span>`; }
+      else {
+        status.textContent = `${body.checked} checked · ${body.alive} alive · ${body.expired} expired`;
+        setTimeout(() => location.reload(), 900);
+      }
+    } catch (e) {
+      status.innerHTML = `<span class="err">${e}</span>`;
+    }
+    document.getElementById("check").disabled = false;
+    document.getElementById("checkUnknown").disabled = false;
+  }
+</script>
+{% endblock %}

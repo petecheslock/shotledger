@@ -59,6 +59,47 @@ def fetch_report(ref: ReportRef, post=None, api_url: str | None = None, timeout:
     return payload
 
 
+def _default_get(url, timeout, headers):
+    resp = requests.get(url, timeout=timeout, headers=headers)
+    resp.raise_for_status()
+
+    class _R:
+        status_code = resp.status_code
+
+        @staticmethod
+        def content():
+            return resp.content
+
+        @staticmethod
+        def json():
+            return resp.json()
+    return _R()
+
+
+def fetch_json(url: str, get=None, timeout: float = 30.0):
+    """GET a URL and return its raw bytes.
+
+    Used by the report mirror to copy the remote report page and its JS/CSS.
+    Raises whatever the transport raises; callers decide how loud to be.
+    """
+    get = get or _default_get
+    return get(url, timeout=timeout, headers={"user-agent": "shotledger/0.1"}).content()
+
+
+def report_link_alive(ref: ReportRef, post=None, api_url: str | None = None,
+                      timeout: float = 30.0) -> bool:
+    """Whether a share link still resolves — fetched and discarded.
+
+    True only when the API returns a non-empty payload; an expired link answers
+    200 with nothing in it, so a status code alone is not the answer.
+    """
+    try:
+        payload = fetch_report(ref, post=post, api_url=api_url, timeout=timeout)
+    except ReportFetchError:
+        return False
+    return bool(payload.get("StrokeGroups"))
+
+
 def _api_url_from_env() -> str:
-    import os
-    return os.environ.get("SHOTLEDGER_API_URL", DEFAULT_API_URL)
+    from .config import api_url_from_env
+    return api_url_from_env()
