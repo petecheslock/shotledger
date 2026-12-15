@@ -73,9 +73,41 @@
 </div>
 <script>
   // Shot detail slide-over: opened by clicking a dot on any dispersion map.
-  let panelShot = null;
+  // Which metrics are listed is per shot id (a shot keeps its choices across
+  // reports/sessions) in localStorage: the first open shows the default set,
+  // Customize edits it, changing a check saves immediately.
+  let panelShot = null;   // {shotId, reportId}
+  let panelShotData = null;
+  let panelEditing = false;
+  const METRIC_STORE = "shotPanelMetrics";
+  const DEFAULT_METRICS = ["carry_yd", "total_yd", "carry_side_yd", "club_speed_mph",
+                           "ball_speed_mph", "spin_rate_rpm", "launch_angle", "smash_factor"];
+
+  function metricPrefs() {
+    try { return JSON.parse(localStorage.getItem(METRIC_STORE)) || {}; }
+    catch { return {}; }
+  }
+  function metricKeyFor(s) { return `${s.shot_id}@${s.report_id}`; }
+  function visibleMetricsFor(s) {
+    const saved = metricPrefs()[metricKeyFor(s)];
+    const keys = (saved && saved.length ? saved : DEFAULT_METRICS)
+      .filter(k => s.labels.some(([key]) => key === k));  // retired keys drop out
+    return keys.length ? keys : DEFAULT_METRICS;
+  }
+  function setMetricVisible(key, on) {
+    const all = metricPrefs();
+    const k = metricKeyFor(panelShotData);
+    const visible = new Set(visibleMetricsFor(panelShotData));
+    on ? visible.add(key) : visible.delete(key);
+    // keep the API's label order, not the click order
+    all[k] = panelShotData.labels.map(([lkey]) => lkey).filter(lkey => visible.has(lkey));
+    try { localStorage.setItem(METRIC_STORE, JSON.stringify(all)); } catch {}
+    renderShotPanel();
+  }
   async function openShotPanel(shotId, reportId) {
     panelShot = {shotId, reportId};
+    panelShotData = null;
+    panelEditing = false;
     const panel = document.getElementById("shot-panel");
     const body = document.getElementById("shot-panel-body");
     panel.hidden = false;
@@ -84,20 +116,43 @@
     try {
       const resp = await fetch(`/api/shots/${reportId}/${shotId}`);
       if (!resp.ok) throw new Error((await resp.json()).detail || resp.status);
-      body.innerHTML = shotPanelHtml(await resp.json());
+      panelShotData = await resp.json();
+      renderShotPanel();
     } catch (e) {
       body.innerHTML = `<p class="err">${e}</p>`;
     }
   }
-  function shotPanelHtml(s) {
+  function renderShotPanel() {
+    if (!panelShotData) return;
+    const s = panelShotData;
     const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-    const rows = (s.labels || []).map(([key, label]) =>
-      `<tr><td class="muted">${esc(label)}</td><td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`).join("");
+    const visible = new Set(visibleMetricsFor(s));
+    const cell = (key, label) =>
+      `<tr><td class="muted">${esc(label)}</td><td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`;
+    const rows = panelEditing
+      ? s.labels.map(([key, label]) =>
+          `<tr><td class="muted"><label style="display:flex;gap:.45rem;align-items:center;cursor:pointer">
+             <input type="checkbox" ${visible.has(key) ? "checked" : ""}
+                    onclick="setMetricVisible('${key}', this.checked)"> ${esc(label)}</label></td>
+           <td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`).join("")
+      : s.labels.filter(([key]) => visible.has(key)).map(([key, label]) => cell(key, label)).join("")
+        + (visible.size ? "" : `<tr><td class="muted" colspan="2">No metrics selected —
+             press Customize to show some.</td></tr>`);
     const report = s.report_id || panelShot.reportId;
-    return `<h3>${esc(s.club)} <span class="muted" style="font-size:.85rem">${esc(s.session_date || '')}</span></h3>
-      <p class="muted" style="font-size:.8rem;margin:.1rem 0 .6rem">
+    const editorNote = panelEditing
+      ? `<p class="muted" style="font-size:.75rem;margin:.5rem 0 0">Checked metrics show in
+           this box, for every session. Saved in this browser.</p>` : "";
+    document.getElementById("shot-panel-body").innerHTML =
+      `<h3>${esc(s.club)} <span class="muted" style="font-size:.85rem">${esc(s.session_date || '')}</span></h3>
+      <p class="muted" style="font-size:.8rem;margin:.1rem 0 .5rem">
         ${esc(s.shot_time || '')} · <a href="/report/${esc(report)}">report ${esc(report.slice(0, 8))}…</a></p>
-      <table>${rows}</table>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 .35rem">
+        <span class="muted" style="font-size:.75rem;text-transform:uppercase;letter-spacing:.04em">
+          Metrics${panelEditing ? " — pick which to show" : ""}</span>
+        <button style="font-size:.75rem;padding:.2rem .55rem"
+                onclick="panelEditing = !panelEditing; renderShotPanel()">${panelEditing ? "Done" : "Customize"}</button>
+      </div>
+      <table>${rows}</table>${editorNote}
       <button class="hide-btn" onclick="hideShotFromPanel(this)">Hide this shot</button>
       <p class="muted" style="font-size:.75rem">Hiding removes it from every stat and chart;
         you can unhide it from the report's manage list.</p>`;
@@ -107,6 +162,8 @@
     panel.classList.remove("open");
     setTimeout(() => { panel.hidden = true; }, 200);
     panelShot = null;
+    panelShotData = null;
+    panelEditing = false;
   }
   async function hideShotFromPanel(btn) {
     if (!panelShot) return;

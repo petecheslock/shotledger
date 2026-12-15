@@ -254,3 +254,12 @@ def test_report_manage_panel_hidden_section(loaded_client):
 def test_report_page_empty_when_no_shots_and_no_tombstones(empty_client):
     resp = empty_client.get("/report/nope")
     assert resp.status_code == 404
+
+
+def test_shot_panel_metric_customization_shipped(loaded_client):
+    """The sidebar's Customize affordance and its localStorage persistence are
+    part of every page (the JS lives in the base template)."""
+    resp = loaded_client.get("/")
+    assert resp.status_code == 200
+    for needle in ("Customize", "renderShotPanel", "shotPanelMetrics", "localStorage"):
+        assert needle in resp.text, needle
