@@ -263,3 +263,10 @@ def test_shot_panel_metric_customization_shipped(loaded_client):
     assert resp.status_code == 200
     for needle in ("Customize", "renderShotPanel", "shotPanelMetrics", "localStorage"):
         assert needle in resp.text, needle
+
+
+def test_shot_panel_metric_display_rules_shipped(loaded_client):
+    """Rounding + mm conversion rules ride on every page with the sidebar JS."""
+    resp = loaded_client.get("/")
+    for needle in ("METRIC_DISPLAY", "formatMetric", "impact_height:  { dp: 0, scale: 1000 }"):
+        assert needle in resp.text, needle

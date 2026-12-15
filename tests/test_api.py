@@ -259,6 +259,9 @@ def test_shot_detail_endpoint(client):
     assert row["shot_id"] == sid and row["club"]
     labels = dict(row["labels"])
     assert "Carry (yd)" in labels.values() and "Spin (rpm)" in labels.values()
+    # impact location is shown as TrackMan does it: mm from face centre
+    assert labels["impact_height"] == "Imp. Height (mm)"
+    assert labels["impact_offset"] == "Imp. Offset (mm)"
     assert "shot_id" not in labels  # header fields live outside the details list
 
     # a hidden shot is gone from the detail endpoint too

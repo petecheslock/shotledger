@@ -82,6 +82,27 @@
   const METRIC_STORE = "shotPanelMetrics";
   const DEFAULT_METRICS = ["carry_yd", "total_yd", "carry_side_yd", "club_speed_mph",
                            "ball_speed_mph", "spin_rate_rpm", "launch_angle", "smash_factor"];
+  // Display formats aligned with TrackMan's own unit configurations (verified
+  // against their report app's bundle): distances and speeds round to whole
+  // numbers; impact location is millimetres from face centre, integer, in every
+  // locale. Raw impact values are metres, so scale by 1000 (their UnitPresent
+  // does `1e3 * val` for Unit.Millimeter).
+  const METRIC_DISPLAY = {
+    carry_yd:       { dp: 0 },
+    total_yd:       { dp: 0 },
+    club_speed_mph: { dp: 0 },
+    ball_speed_mph: { dp: 0 },
+    spin_rate_rpm:  { dp: 0 },
+    impact_height:  { dp: 0, scale: 1000 },
+    impact_offset:  { dp: 0, scale: 1000 },
+  };
+  function formatMetric(key, value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const d = METRIC_DISPLAY[key];
+    if (!d || typeof value !== "number") return value;
+    const v = (value * (d.scale || 1)).toFixed(d.dp);
+    return v === "-0" ? "0" : v;   // never show "−0 mm"
+  }
 
   function metricPrefs() {
     try { return JSON.parse(localStorage.getItem(METRIC_STORE)) || {}; }
@@ -128,13 +149,13 @@
     const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     const visible = new Set(visibleMetricsFor(s));
     const cell = (key, label) =>
-      `<tr><td class="muted">${esc(label)}</td><td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`;
+      `<tr><td class="muted">${esc(label)}</td><td>${esc(formatMetric(key, s[key]))}</td></tr>`;
     const rows = panelEditing
       ? s.labels.map(([key, label]) =>
           `<tr><td class="muted"><label style="display:flex;gap:.45rem;align-items:center;cursor:pointer">
              <input type="checkbox" ${visible.has(key) ? "checked" : ""}
                     onclick="setMetricVisible('${key}', this.checked)"> ${esc(label)}</label></td>
-           <td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`).join("")
+           <td>${esc(formatMetric(key, s[key]))}</td></tr>`).join("")
       : s.labels.filter(([key]) => visible.has(key)).map(([key, label]) => cell(key, label)).join("")
         + (visible.size ? "" : `<tr><td class="muted" colspan="2">No metrics selected —
              press Customize to show some.</td></tr>`);
