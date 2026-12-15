@@ -41,11 +41,14 @@ def assert_square_axes(layout):
     assert abs(drawn - expected) <= tol * plot_h + 1e-6
 
 
-def make_shots(club, carries, sides):
+def make_shots(club, carries, sides, report="r-1"):
     return pd.DataFrame({
         "club": [club] * len(carries),
         "carry_yd": carries,
         "carry_side_yd": sides,
+        "shot_id": [f"{club}-{i}" for i in range(len(carries))],
+        "report_id": [report] * len(carries),
+        "session_date": ["2026-12-01"] * len(carries),
     })
 
 
@@ -359,3 +362,22 @@ def test_no_gap_band_when_circles_overlap():
     fig = figures.fairway_dispersion(shots)["figure"]
     assert gap_bands(fig) == []
     assert gap_shapes(fig) == []
+
+
+def test_shot_dots_carry_side_panel_payload():
+    """A map click addresses the exact row: customdata is
+    [shot_id, report_id, club, session_date, carry, side]."""
+    fig = figures.fairway_dispersion(two_club_shots())["figure"]
+    traces = [t for t in fig["data"] if t.get("mode") == "markers"
+              and t.get("customdata")]
+    assert traces, "shot traces must carry customdata"
+    for t in traces:
+        for point in t["customdata"]:
+            shot_id, report_id, club, date, carry, side = point
+            assert shot_id and report_id
+            assert club in ("7 Iron", "50 Wedge") and report_id == "r-1"
+            assert date == "2026-12-01"
+            assert isinstance(carry, float) and isinstance(side, float)
+    # circle overlays are not clickable shot dots: no customdata there
+    assert all("customdata" not in t for t in fig["data"]
+               if (t.get("name") or "").endswith(("68%", "95%")))

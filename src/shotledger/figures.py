@@ -356,9 +356,11 @@ def _club_scatter(g, color):
         "type": "scatter", "mode": "markers", "name": "shots", "showlegend": False,
         "x": list(map(_num, g["carry_yd"])), "y": list(map(_num, g["carry_side_yd"])),
         "marker": {"size": 10, "opacity": 0.75, "color": color},
-        "customdata": [[_num(s["carry_yd"]), _num(s["carry_side_yd"])]
+        # short fields only; the sidebar fetches the full row from the API
+        "customdata": [[s["shot_id"], s["report_id"], s["club"],
+                        s["session_date"], _num(s["carry_yd"]), _num(s["carry_side_yd"])]
                        for _, s in g.iterrows()],
-        "hovertemplate": "%{customdata[0]} yd, %{customdata[1]} side<extra></extra>",
+        "hovertemplate": "%{customdata[4]} yd, %{customdata[5]} side<extra></extra>",
     }, {
         "type": "scatter", "mode": "markers", "name": "avg", "showlegend": False,
         "x": [mean_x], "y": [mean_y],

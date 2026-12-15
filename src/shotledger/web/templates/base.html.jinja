@@ -39,6 +39,18 @@
     .tabrow button { background: #fff; border: 1px solid var(--line); border-radius: 8px;
       padding: .3rem .7rem; font-size: .85rem; cursor: pointer; color: var(--ink); }
     .tabrow button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    /* shot detail slide-over, opened by clicking a dot on the dispersion map */
+    #shot-panel { position: fixed; top: 0; right: -380px; width: 360px; height: 100vh;
+      background: #fff; border-left: 1px solid var(--line); box-shadow: -4px 0 16px rgba(0,0,0,.12);
+      transition: right .18s ease; z-index: 50; padding: 1rem 1.2rem; overflow-y: auto; }
+    #shot-panel.open { right: 0; }
+    #shot-panel h3 { margin: .2rem 0 .1rem; font-size: 1.05rem; }
+    #shot-panel .close { position: absolute; top: .6rem; right: .8rem; border: 0; background: none;
+      font-size: 1.2rem; cursor: pointer; color: var(--muted); }
+    #shot-panel table td { padding: .25rem .4rem; }
+    #shot-panel .hide-btn { margin-top: .9rem; background: #b00020; border: 0; color: #fff;
+      border-radius: 8px; padding: .5rem .9rem; cursor: pointer; }
+    #shot-panel .hide-btn:disabled { opacity: .5; cursor: default; }
   </style>
 </head>
 <body>
@@ -55,6 +67,67 @@
 <main>
 {% block content %}{% endblock %}
 </main>
+<div id="shot-panel" hidden>
+  <button class="close" onclick="closeShotPanel()" title="close (Esc)">✕</button>
+  <div id="shot-panel-body"></div>
+</div>
+<script>
+  // Shot detail slide-over: opened by clicking a dot on any dispersion map.
+  let panelShot = null;
+  async function openShotPanel(shotId, reportId) {
+    panelShot = {shotId, reportId};
+    const panel = document.getElementById("shot-panel");
+    const body = document.getElementById("shot-panel-body");
+    panel.hidden = false;
+    requestAnimationFrame(() => panel.classList.add("open"));
+    body.innerHTML = '<p class="muted">loading shot …</p>';
+    try {
+      const resp = await fetch(`/api/shots/${reportId}/${shotId}`);
+      if (!resp.ok) throw new Error((await resp.json()).detail || resp.status);
+      body.innerHTML = shotPanelHtml(await resp.json());
+    } catch (e) {
+      body.innerHTML = `<p class="err">${e}</p>`;
+    }
+  }
+  function shotPanelHtml(s) {
+    const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const rows = (s.labels || []).map(([key, label]) =>
+      `<tr><td class="muted">${esc(label)}</td><td>${s[key] === null || s[key] === '' ? '—' : esc(s[key])}</td></tr>`).join("");
+    const report = s.report_id || panelShot.reportId;
+    return `<h3>${esc(s.club)} <span class="muted" style="font-size:.85rem">${esc(s.session_date || '')}</span></h3>
+      <p class="muted" style="font-size:.8rem;margin:.1rem 0 .6rem">
+        ${esc(s.shot_time || '')} · <a href="/report/${esc(report)}">report ${esc(report.slice(0, 8))}…</a></p>
+      <table>${rows}</table>
+      <button class="hide-btn" onclick="hideShotFromPanel(this)">Hide this shot</button>
+      <p class="muted" style="font-size:.75rem">Hiding removes it from every stat and chart;
+        you can unhide it from the report's manage list.</p>`;
+  }
+  function closeShotPanel() {
+    const panel = document.getElementById("shot-panel");
+    panel.classList.remove("open");
+    setTimeout(() => { panel.hidden = true; }, 200);
+    panelShot = null;
+  }
+  async function hideShotFromPanel(btn) {
+    if (!panelShot) return;
+    if (!confirm("Hide this shot? It leaves every stat and chart; recover it from the report page.")) return;
+    btn.disabled = true;
+    try {
+      const resp = await fetch(`/api/reports/${panelShot.reportId}/shots/hide`, {
+        method: "POST", headers: {"content-type": "application/json"},
+        body: JSON.stringify({shot_ids: [panelShot.shotId]}),
+      });
+      if (!resp.ok) throw new Error((await resp.json()).detail || resp.status);
+      location.reload();  // map, stats and manage list redraw without the shot
+    } catch (e) {
+      btn.disabled = false;
+      alert(`Could not hide the shot: ${e}`);
+    }
+  }
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeShotPanel();
+  });
+</script>
 <script>
   function renderFig(id, fig) {
     Plotly.newPlot(id, fig.data, fig.layout, fig.config || {displaylogo: false});
@@ -84,8 +157,8 @@
       return { ...t, visible: visible ? true : "legendonly" };
     }
     function paint() {
-      Plotly.newPlot(divId, fig.data.map(traceState), fig.layout,
-                     fig.config || { displaylogo: false });
+      Plotly.react(divId, fig.data.map(traceState), fig.layout,
+                   fig.config || { displaylogo: false });
     }
     function syncClubButtons() {
       const allOn = clubs.every(c => on[c]);
@@ -127,6 +200,13 @@
     }
     syncClubButtons();
     paint();
+    // click a shot dot → detail sidebar (customdata: shot_id, report_id, club,
+    // session_date, carry, side); circles carry no customdata and are ignored
+    document.getElementById(divId).on("plotly_click", ev => {
+      const p = ev.points && ev.points[0];
+      if (!p || !p.customdata) return;
+      openShotPanel(p.customdata[0], p.customdata[1]);
+    });
   }
 </script>
 {% block plots %}{% endblock %}
