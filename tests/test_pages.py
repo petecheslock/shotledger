@@ -270,3 +270,18 @@ def test_shot_panel_metric_display_rules_shipped(loaded_client):
     resp = loaded_client.get("/")
     for needle in ("METRIC_DISPLAY", "formatMetric", "impact_height:  { dp: 0, scale: 1000 }"):
         assert needle in resp.text, needle
+
+
+def test_shot_panel_default_metric_set(loaded_client):
+    """The out-of-the-box sidebar metrics, in order — every key must exist in
+    the column catalog, and the impact pair must be the mm-labelled ones."""
+    import re
+    from shotledger.columns import LABELS
+    resp = loaded_client.get("/")
+    block = re.search(r"const DEFAULT_METRICS = \[([\s\S]*?)\];", resp.text)
+    assert block, "DEFAULT_METRICS not shipped"
+    keys = re.findall(r'"([^"]+)"', block.group(1))
+    assert keys == ["carry_yd", "total_yd", "carry_side_yd", "club_speed_mph",
+                    "ball_speed_mph", "spin_rate_rpm", "face_angle", "club_path",
+                    "face_to_path", "smash_factor", "impact_height", "impact_offset"]
+    assert all(k in LABELS for k in keys), "unknown metric key silently drops out"
