@@ -3,10 +3,7 @@
 {% block content %}
 <div class="toolbar">
   <b>Sessions stored: {{ sessions }}</b>
-  <form method="get" action="/trends" style="display:inline-flex;gap:.4rem;margin-left:1rem">
-    <input type="date" name="since" value="{{ since }}" title="Since date">
-    <button type="submit">Apply</button>
-  </form>
+  {% set page = "/trends" %}{% include "_scope_toolbar.html.jinja" %}
   {% if sessions < 2 %}<span class="muted">— scrape a second session to see movement over time</span>{% endif %}
 </div>
 {% if carry_fig %}

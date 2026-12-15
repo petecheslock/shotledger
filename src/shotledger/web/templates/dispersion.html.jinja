@@ -3,13 +3,11 @@
 {% block content %}
 <div class="toolbar">
   <b>Scope:</b>
-  <a href="/dispersion?scope=all" class="{{ 'active' if scope == 'all' }}">All sessions</a>
-  <a href="/dispersion?scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest session</a>
-  <form method="get" action="/dispersion" style="display:inline-flex;gap:.4rem">
-    <input type="hidden" name="scope" value="{{ scope }}">
-    <input type="date" name="since" value="{{ since }}">
-    <button type="submit">Apply</button>
-  </form>
+  {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
+  <a href="/dispersion?scope=all{{ rng }}" class="{{ 'active' if scope == 'all' }}">All sessions</a>
+  <a href="/dispersion?scope=latest{{ rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>
+  {% set page = "/dispersion" %}{% set keep = {"scope": scope} %}
+  {% include "_scope_toolbar.html.jinja" %}
 </div>
 
 <div class="panel">

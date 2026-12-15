@@ -1,0 +1,19 @@
+{# The date-range inputs + preset buttons, form-less. Include inside a <form>;
+   add your own submit button. Context: date_from, date_to. #}
+<input type="date" name="from" value="{{ date_from }}" title="Start date (inclusive)">
+<span class="muted">→</span>
+<input type="date" name="to" value="{{ date_to }}" title="Finish date (inclusive)">
+{% for m in (1, 3, 6, 12) %}
+<button type="button" data-months="{{ m }}"
+        onclick="setRange(this.closest('form'), {{ m }})">last {{ m }} mo</button>
+{% endfor %}
+<script>
+  function setRange(form, months) {
+    const to = new Date();
+    const from = new Date();
+    from.setMonth(from.getMonth() - months);
+    const iso = d => d.toISOString().slice(0, 10);
+    form.querySelector('input[name=from]').value = iso(from);
+    form.querySelector('input[name=to]').value = iso(to);
+  }
+</script>

@@ -3,13 +3,11 @@
 {% block content %}
 <div class="toolbar">
   <b>Scope:</b>
-  <a href="/?scope=all" class="{{ 'active' if scope == 'all' }}">All sessions</a>
-  <a href="/?scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest session</a>
-  <form method="get" action="/" style="display:inline-flex;gap:.4rem">
-    <input type="hidden" name="scope" value="{{ scope }}">
-    <input type="date" name="since" value="{{ since }}" title="Since date">
-    <button type="submit">Apply</button>
-  </form>
+  {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
+  <a href="/?scope=all{{ rng }}" class="{{ 'active' if scope == 'all' }}">All sessions</a>
+  <a href="/?scope=latest{{ rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>
+  {% set page = "/" %}{% set keep = {"scope": scope} %}
+  {% include "_scope_toolbar.html.jinja" %}
 </div>
 <div class="cards">
   <div class="card"><div class="num">{{ headline.shots }}</div><div class="lbl">Shots</div></div>
@@ -19,6 +17,10 @@
 </div>
 <div class="panel">
   <h2>Club stats</h2>
+  {% if not stats %}
+  <p class="muted">No shots match this scope or date range — widen it or
+  <b>Clear</b> the dates above.</p>
+  {% else %}
   <table>
     <tr><th class="left">Club</th><th>Shots</th><th>Longest</th><th>Avg</th><th>Middle</th>
         <th>Middle 60%</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
@@ -32,12 +34,17 @@
     {% endfor %}
   </table>
   <p class="muted">Side: − left / + right of target (yd). Middle 60%: average of the middle three-fifths of shots.</p>
+  {% endif %}
 </div>
+{% if fairway %}
 <div class="panel"><h2>Carry distance by club</h2><div id="distance-fig"></div></div>
 {% set fig_id = "fairway-fig" %}{% set clubs_id = "fairway-clubs" %}{% set zones_id = "fairway-zones" %}
 {% include "_fairway_panel.html.jinja" %}
+{% endif %}
 {% endblock %}
 {% block plots %}
+{% if fairway %}
 <script>renderFig("distance-fig", {{ distance_fig | tojson }});</script>
 <script>renderFairway("fairway-fig", "fairway-clubs", "fairway-zones", {{ fairway | tojson }});</script>
+{% endif %}
 {% endblock %}

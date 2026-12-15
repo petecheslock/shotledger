@@ -18,6 +18,13 @@ from ..urlutil import parse_share_url
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+def _date_params(request: Request):
+    """Scope + date-range context for the page toolbars."""
+    scope, since, date_from, date_to, _club = _scope_params(request)
+    return {"scope": scope, "since": since or "",
+            "date_from": date_from or "", "date_to": date_to or ""}
+
+
 def _cols_param(request: Request):
     raw = request.query_params.get("cols")
     return [c for c in raw.split(",") if c] if raw else None
@@ -55,11 +62,19 @@ def _fairway(request: Request, shots):
 
 
 def _scope_params(request: Request):
-    """Parse/validate scope, since, club query params for pages."""
+    """Parse scope, since, from, to, club query params for pages.
+
+    Returns (scope, since, date_from, date_to, club); dates are echoed back to
+    the toolbars as given, and validated when the query runs.
+    """
     scope = request.query_params.get("scope", "all")
     if scope not in ("all", "latest"):
         scope = "all"
-    return scope, request.query_params.get("since") or None, request.query_params.get("club") or None
+    return (scope,
+            request.query_params.get("since") or None,
+            request.query_params.get("from") or None,
+            request.query_params.get("to") or None,
+            request.query_params.get("club") or None)
 
 
 def register_pages(app: FastAPI, store_fn, load_shots_fn):
@@ -81,10 +96,10 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         return templates.TemplateResponse(request, "overview.html.jinja", {
             "headline": headline,
             "stats": stats.to_dict(orient="records"),
-            "distance_fig": figures.distance_box(shots),
-            "fairway": _fairway(request, shots),
-            "scope": _scope_params(request)[0],
-            "since": _scope_params(request)[1] or "",
+            "distance_fig": figures.distance_box(shots) if not shots.empty else None,
+            "fairway": _fairway(request, shots) if not shots.empty else None,
+            "club_filter": _scope_params(request)[4] or "",
+            **_date_params(request),
             "active": "overview",
         })
 
@@ -121,8 +136,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         return templates.TemplateResponse(request, "trends.html.jinja", {
             "carry_fig": carry_fig, "bias_fig": bias_fig, "spread_fig": spread_fig,
             "clubs": clubs, "sessions": int(history["session_date"].nunique()) if not history.empty else 0,
-            "scope": _scope_params(request)[0], "since": _scope_params(request)[1] or "",
-            "active": "trends",
+            **_date_params(request), "active": "trends",
         })
 
     @app.get("/shots", response_class=HTMLResponse)
@@ -138,8 +152,8 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "selected": columns,
             "default_columns": DEFAULT_COLUMNS,
             "clubs": clubs,
-            "club_filter": _scope_params(request)[2] or "",
-            "scope": _scope_params(request)[0], "since": _scope_params(request)[1] or "",
+            "club_filter": _scope_params(request)[4] or "",
+            **_date_params(request),
             "active": "shots",
         })
 
@@ -220,7 +234,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "rolling_fig": figures.rolling_spread(roll),
             "summary": improvement(hist).to_dict(orient="records"),
             "glossary": GLOSSARY,
-            "scope": _scope_params(request)[0], "since": _scope_params(request)[1] or "",
+            **_date_params(request),
             "active": "dispersion",
         })
 

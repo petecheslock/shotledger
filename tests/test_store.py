@@ -244,3 +244,36 @@ def test_unhide_without_raw_json_raises(store, sample_report):
     store.hide_shots(rid, ["a"])
     with pytest.raises(FileNotFoundError):
         store.unhide_shots(rid, ["a"], store.db_path.parent)  # no raw/ here
+
+
+# ---------------------------------------------------------------------------
+# date-range filters
+# ---------------------------------------------------------------------------
+
+def test_date_from_and_to_are_inclusive(store):
+    store.append_shots([shot("a", date="2026-01-05"), shot("b", date="2026-03-05"),
+                        shot("c", date="2026-06-05"), shot("d", date="2026-09-01")])
+    df = store.load_shots(date_from="2026-03-05", date_to="2026-06-05")
+    assert set(df["shot_id"]) == {"b", "c"}
+    assert set(store.load_shots(date_from="2026-06-05")["shot_id"]) == {"c", "d"}
+    assert set(store.load_shots(date_to="2026-03-05")["shot_id"]) == {"a", "b"}
+
+
+def test_date_range_beats_scope_and_stacks_with_club(store):
+    store.append_shots([shot("a", date="2026-01-05"), shot("b", date="2026-06-05"),
+                        shot("c", date="2026-07-05", club="PW")])
+    # latest alone would return only July; the range narrows it further
+    assert set(store.load_shots(scope="latest", date_from="2026-06-01",
+                                date_to="2026-06-30")["shot_id"]) == {"b"}
+    assert set(store.load_shots(date_from="2026-06-01", club="PW")["shot_id"]) == {"c"}
+
+
+def test_empty_string_bounds_are_ignored(store):
+    store.append_shots([shot("a", date="2026-01-05"), shot("b", date="2026-06-05")])
+    assert len(store.load_shots(date_from="", date_to="")) == 2
+
+
+def test_invalid_range_dates_raise(store):
+    for kwargs in ({"date_from": "05-01-2026"}, {"date_to": "soon"}):
+        with pytest.raises(ValueError, match="Invalid"):
+            store.load_shots(**kwargs)

@@ -285,3 +285,22 @@ def test_shot_panel_default_metric_set(loaded_client):
                     "ball_speed_mph", "spin_rate_rpm", "face_angle", "club_path",
                     "face_to_path", "smash_factor", "impact_height", "impact_offset"]
     assert all(k in LABELS for k in keys), "unknown metric key silently drops out"
+
+
+def test_pages_accept_range_params(loaded_client):
+    for path in ("/", "/trends", "/shots", "/dispersion"):
+        resp = loaded_client.get(f"{path}?from=2026-01-01&to=2026-12-31")
+        assert resp.status_code == 200, path
+        assert 'name="from" value="2026-01-01"' in resp.text
+        assert 'name="to" value="2026-12-31"' in resp.text
+        assert "last 3 mo" in resp.text and "last 12 mo" in resp.text
+
+
+def test_scope_links_carry_the_range(loaded_client):
+    resp = loaded_client.get("/?from=2026-05-01&to=2026-10-01")  # nothing in range
+    assert resp.status_code == 200 and "No shots match this scope" in resp.text
+    resp = loaded_client.get("/?from=2026-11-01&to=2026-12-31")  # fixture session in range
+    assert "scope=all&from=2026-11-01&to=2026-12-31" in resp.text
+    assert "scope=latest&from=2026-11-01&to=2026-12-31" in resp.text
+    resp = loaded_client.get("/dispersion?from=2026-11-01")
+    assert "scope=all&from=2026-11-01" in resp.text

@@ -51,12 +51,15 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     def load_shots(request: Request) -> pd.DataFrame:
         scope = request.query_params.get("scope", "all")
         since = request.query_params.get("since") or None
+        date_from = request.query_params.get("from") or None
+        date_to = request.query_params.get("to") or None
         club = request.query_params.get("club") or None
         if scope not in SCOPES:
             raise HTTPException(400, f"scope must be one of {SCOPES}")
         try:
             return store().load_shots(
-                scope="since" if since else scope, since=since, club=club)
+                scope="since" if since else scope, since=since,
+                date_from=date_from, date_to=date_to, club=club)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 

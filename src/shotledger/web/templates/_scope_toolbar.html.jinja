@@ -1,0 +1,15 @@
+{# Date-range toolbar shared by the scoped pages.
+   Context: page (route path), date_from, date_to.
+   Optional: keep (dict of query params to carry along, e.g. {"scope": scope}).
+   Pages whose whole toolbar is one form use "range_fields.html.jinja" instead
+   and add their own submit. Presets are buttons, not links: they take effect
+   on Apply, like the date fields themselves. #}
+<form method="get" action="{{ page }}" style="display:inline-flex;gap:.4rem;flex-wrap:wrap;align-items:center">
+  {% for name, value in (keep | default({})) | items() %}
+  <input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
+  {% include "range_fields.html.jinja" %}
+  <button type="submit">Apply</button>
+  <button type="submit" title="back to all dates"
+          onclick="this.form.querySelectorAll('input[type=date]').forEach(d => d.value = '')">Clear</button>
+</form>

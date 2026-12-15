@@ -13,12 +13,12 @@
       <option value="all" {{ 'selected' if scope == 'all' }}>All sessions</option>
       <option value="latest" {{ 'selected' if scope == 'latest' }}>Latest session</option>
     </select>
-    <input type="date" name="since" value="{{ since }}">
+    {% include "range_fields.html.jinja" %}
     <input type="hidden" name="cols" value="{{ columns | join(',') }}">
     <button type="submit">Filter</button>
   </form>
   <a href="#" onclick="togglePicker(); return false;">Columns</a>
-  <a href="/shots.csv?{% if club_filter %}club={{ club_filter | urlencode }}&{% endif %}scope={{ scope }}{% if since %}&since={{ since }}{% endif %}">Download CSV</a>
+  <a href="/shots.csv?{% if club_filter %}club={{ club_filter | urlencode }}&{% endif %}scope={{ scope }}{% if date_from %}&from={{ date_from }}{% endif %}{% if date_to %}&to={{ date_to }}{% endif %}">Download CSV</a>
 </div>
 
 <div class="panel" id="columns-toggle" style="display:none">

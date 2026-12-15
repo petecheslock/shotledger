@@ -304,16 +304,28 @@ class Store:
         return dict(row) if row else None
 
     def load_shots(self, scope: str = "all", since: str | None = None,
+                   date_from: str | None = None, date_to: str | None = None,
                    club: str | None = None) -> pd.DataFrame:
-        """Load shots filtered by scope: all | latest | since."""
+        """Load shots filtered by scope and/or an explicit date range.
+
+        `date_from`/`date_to` (inclusive) take precedence over `scope`;
+        `since` stays as the legacy lower-bound parameter.
+        """
         clauses, params = [], []
-        if scope == "latest":
-            clauses.append("session_date = (SELECT MAX(session_date) FROM shots)")
-        elif scope == "since":
+        if date_from:
             clauses.append("session_date >= ?")
-            params.append(_parse_since(since))
-        elif scope not in ("all", "all-time", None):
-            raise ValueError(f"Unknown scope {scope!r} (use all|latest|since)")
+            params.append(_valid_date(date_from, "from"))
+        if date_to:
+            clauses.append("session_date <= ?")
+            params.append(_valid_date(date_to, "to"))
+        if not (date_from or date_to):
+            if scope == "latest":
+                clauses.append("session_date = (SELECT MAX(session_date) FROM shots)")
+            elif scope == "since":
+                clauses.append("session_date >= ?")
+                params.append(_parse_since(since))
+            elif scope not in ("all", "all-time", None):
+                raise ValueError(f"Unknown scope {scope!r} (use all|latest|since)")
         if club:
             clauses.append("club = ?")
             params.append(club)
@@ -326,6 +338,14 @@ class Store:
 
 
 _SINCE_RE = re.compile(r"^(\d+)\s*(d|w|m|y)$", re.I)
+
+
+def _valid_date(value: str, name: str) -> str:
+    """Validate an ISO date coming from a query parameter (never interpolated raw)."""
+    try:
+        return date.fromisoformat(value.strip()).isoformat()
+    except ValueError:
+        raise ValueError(f"Invalid {name!r} date {value!r}: use YYYY-MM-DD")
 
 
 def _parse_since(since: str | None) -> str:
@@ -342,17 +362,3 @@ def _parse_since(since: str | None) -> str:
         return date.fromisoformat(since).isoformat()
     except ValueError:
         raise ValueError(f"Invalid --since {since!r}: use YYYY-MM-DD or e.g. 90d")
-
-
-def apply_filters(df: pd.DataFrame, scope: str = "all", since: str | None = None,
-                  club: str | None = None) -> pd.DataFrame:
-    """Filter a shots DataFrame by scope/latest/since/club (same rules as load)."""
-    if scope == "latest" and not df.empty:
-        df = df[df["session_date"] == df["session_date"].max()]
-    elif scope == "since" or since:
-        df = df[df["session_date"] >= _parse_since(since)]
-    elif scope not in ("all", "all-time", None):
-        raise ValueError(f"Unknown scope {scope!r} (use all|latest|since)")
-    if club:
-        df = df[df["club"] == club]
-    return df

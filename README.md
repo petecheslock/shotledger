@@ -31,7 +31,8 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 - **Overview** — club stats (longest/middle/shortest, left/right bias, dispersion),
   distance box plots, TrackMan-style dispersion map: shots on a 25-yd sample fairway
   with centerline, per club or all clubs with 68%/95% coverage ellipses and gapping
-  bands; scope switch: all / latest / since
+  bands; scope switch: all / latest sessions, or any start → finish date range
+  with one-click last 1/3/6/12-month presets
 - **Trends** — carry and dispersion across sessions (fills in as you add reports)
 - **Dispersion** — your **aim window** per club (the yard box you actually cover,
   bounded by your real left/right/short/long extremes), the 1σ/2σ ellipses and 95%

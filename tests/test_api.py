@@ -1,4 +1,5 @@
 import pytest
+from datetime import date, timedelta
 from fastapi.testclient import TestClient
 
 from shotledger.api import create_app
@@ -306,3 +307,38 @@ def test_cross_origin_hide_rejected(client):
                        json={"shot_ids": some_ids(shots, 1)},
                        headers={"origin": "http://evil.example"})
     assert resp.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# date-range query params (from / to)
+# ---------------------------------------------------------------------------
+
+def test_api_from_to_filter(client):
+    scraped(client)
+    all_shots = client.get("/api/shots").json()
+    d0 = min(s["session_date"] for s in all_shots)
+    d1 = max(s["session_date"] for s in all_shots)
+
+    got = client.get(f"/api/shots?from={d1}").json()
+    assert got and all(s["session_date"] >= d1 for s in got)
+    got = client.get(f"/api/shots?to={d0}").json()
+    assert got and all(s["session_date"] <= d0 for s in got)
+    both = client.get(f"/api/shots?from={d0}&to={d1}").json()
+    assert len(both) == len(all_shots)          # inclusive on both ends
+    yesterday = (date.fromisoformat(d0) - timedelta(days=1)).isoformat()
+    assert client.get(f"/api/shots?to={yesterday}").json() == []
+
+
+def test_api_from_to_on_derived_endpoints(client):
+    scraped(client)
+    d1 = max(s["session_date"] for s in client.get("/api/shots").json())
+    wide = client.get("/api/stats").json()
+    tight = client.get(f"/api/stats?from={d1}").json()
+    assert len(tight) <= len(wide) and tight    # still has the in-range clubs
+
+
+def test_api_bad_range_dates_400(client):
+    scraped(client)
+    resp = client.get("/api/shots?from=yesterday")
+    assert resp.status_code == 400 and "Invalid" in resp.json()["detail"]
+    assert client.get("/api/shots?to=13/13/2026").status_code == 400
