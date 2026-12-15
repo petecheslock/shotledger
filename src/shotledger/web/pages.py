@@ -338,7 +338,13 @@ def _display_shots(df: pd.DataFrame, columns: list[str]):
         if col in TEXT_COLUMNS:
             continue
         out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
-    return out[columns].to_dict(orient="records")
+    records = out[columns].to_dict(orient="records")
+    # the row-click sidebar addresses a shot by these, even when the user
+    # has deselected those columns
+    for rec, key in zip(records, zip(df["report_id"], df["shot_id"], strict=True),
+                        strict=True):
+        rec["report_id"], rec["shot_id"] = key
+    return records
 
 
 def _date_range(shots: pd.DataFrame) -> str:

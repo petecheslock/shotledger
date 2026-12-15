@@ -311,3 +311,23 @@ def test_footer_shows_version_and_sha(loaded_client):
     resp = loaded_client.get("/")
     assert f"ShotLedger v{__version__} ·" in resp.text
     assert "github.com/petecheslock/shotledger/commit/" in resp.text
+
+
+def test_shots_rows_open_shot_sidebar(loaded_client):
+    resp = loaded_client.get("/shots")
+    assert resp.status_code == 200
+    assert resp.text.count('class="shot-row"') == 40
+    assert "openShotPanel(" in resp.text
+    assert "Click a row to open" in resp.text
+
+
+def test_display_shots_carry_ids_even_when_columns_deselected(loaded_client):
+    # the sidebar needs (report_id, shot_id) per row even if neither is shown
+    resp = loaded_client.get("/shots?cols=session_date,club,carry_yd")
+    assert resp.status_code == 200
+    from shotledger.web.pages import _display_shots
+    from shotledger.store import Store
+    store = Store(loaded_client.app.state.data_dir / "shotledger.db")
+    rows = _display_shots(store.load_shots(), ["session_date", "club", "carry_yd"])
+    assert rows and all(r["report_id"] and r["shot_id"] for r in rows)
+    assert "<th>Report</th>" not in resp.text  # the columns really are deselected

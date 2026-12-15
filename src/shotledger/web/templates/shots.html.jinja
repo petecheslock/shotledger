@@ -46,10 +46,16 @@
     </thead>
     <tbody>
     {% for s in shots %}
-      <tr>{% for col in columns %}<td {% if col in ('session_date','club','club_category','handedness','ball_type','report_id','shot_id') %}class="left"{% endif %}>{{ s[col] }}</td>{% endfor %}</tr>
+      <tr class="shot-row" style="cursor:pointer"
+          title="Open shot details"
+          onclick="openShotPanel('{{ s.shot_id }}', '{{ s.report_id }}')">
+        {% for col in columns %}<td {% if col in ('session_date','club','club_category','handedness','ball_type','report_id','shot_id') %}class="left"{% endif %}>{{ s[col] }}</td>{% endfor %}
+      </tr>
     {% endfor %}
     </tbody>
   </table>
+  <p class="muted" style="font-size:.8rem;margin-top:.5rem">Click a row to open the shot's full details —
+  and hide it from there.</p>
 </div>
 {% endblock %}
 {% block plots %}
