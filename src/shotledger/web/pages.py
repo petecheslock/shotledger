@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
@@ -45,6 +45,15 @@ def _save_prefs(request: Request, prefs: dict):
     _prefs_path(request).write_text(json.dumps(prefs))
 
 
+_ZONE_CHOICES = {"68", "95", "both", "none"}
+
+
+def _fairway(request: Request, shots):
+    """Dispersion-map figure set with the saved circle preference applied."""
+    zones = _prefs(request).get("dispersion_zones")
+    return figures.fairway_dispersion(shots, zones=zones if zones in _ZONE_CHOICES else "68")
+
+
 def _scope_params(request: Request):
     """Parse/validate scope, since, club query params for pages."""
     scope = request.query_params.get("scope", "all")
@@ -73,7 +82,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "headline": headline,
             "stats": stats.to_dict(orient="records"),
             "distance_fig": figures.distance_box(shots),
-            "fairway": figures.fairway_dispersion(shots),
+            "fairway": _fairway(request, shots),
             "scope": _scope_params(request)[0],
             "since": _scope_params(request)[1] or "",
             "active": "overview",
@@ -233,8 +242,14 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         if columns is not None:
             resolved = resolve_columns(columns, None)
             prefs["shot_columns"] = resolved
+        zones = body.get("dispersion_zones")
+        if zones is not None:
+            if zones not in _ZONE_CHOICES:
+                raise HTTPException(422, f"zones must be one of {sorted(_ZONE_CHOICES)}")
+            prefs["dispersion_zones"] = zones
         _save_prefs(request, prefs)
-        return {"ok": True, "shot_columns": prefs.get("shot_columns")}
+        return {"ok": True, "shot_columns": prefs.get("shot_columns"),
+                "dispersion_zones": prefs.get("dispersion_zones")}
 
     @app.get("/report/{report_id}", response_class=HTMLResponse)
     def report_page(request: Request, report_id: str):
@@ -250,7 +265,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "shots_n": len(shots),
             "session_date": shots["session_date"].max(),
             "stats": stats.to_dict(orient="records"),
-            "fairway": figures.fairway_dispersion(shots),
+            "fairway": _fairway(request, shots),
             "distance_fig": figures.distance_box(shots),
             "link": _report_link(store_fn(), report_id, mirrored=mirrored),
             "active": "overview",

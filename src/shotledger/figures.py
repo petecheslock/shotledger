@@ -201,7 +201,15 @@ FAIRWAY_HALF = 12.5  # sample fairway is 25 yd wide
 CARRY_SLACK_YD = 20  # empty yards kept beyond the shortest/longest drawn content
 PANEL_WIDTH_PX = 1000  # assumed canvas width for the px/yd scale (panels are ~1000 px)
 BASE_PX_PER_YARD = PANEL_WIDTH_PX / 60  # grain-paper scale, shrunk only for very long sets
-MIN_FIG_HEIGHT = 240  # floor for degenerate side spans; padding keeps axes proportional
+# The panel has vertical room to spare, so the map grows downward instead of
+# padding the side axis: every view renders at this shared height (grown down
+# from the old square-window look) rather than one tall and one short per
+# club tab. The side range never runs at a smaller px/yd than the carry
+# axis — σ circles stay circles — and grows only to the 25-yd fairway plus
+# rough (SIDE_PAD_YD), so extra height shows fairway, not stretched space.
+FAIRWAY_FIG_HEIGHT = 480
+MIN_FIG_HEIGHT = 240  # content floor; a wider window may still grow the figure
+SIDE_PAD_YD = 7.5
 _FIG_MARGIN_V = 100  # layout margin top + bottom (px)
 PLOT_WIDTH_PX = PANEL_WIDTH_PX - 75  # layout margin left + right (px)
 _FAIRWAY_FILL = "rgba(76, 154, 87, 0.35)"
@@ -229,17 +237,21 @@ def _club_hue(club, clubs):
     return light, dark
 
 
-def _ellipse_trace(cx, cy, semi_x, semi_y, *, name, color, width, dash=None, fill=""):
+def _ellipse_trace(cx, cy, semi_x, semi_y, *, name, color, width, dash=None, fill="",
+                   visible=True):
     """Per-axis σ ellipse as a closed line trace so legend clicks can toggle
     it (x/y follow the rotated map: x = carry, y = side). A circle at
     max(semi_x, semi_y) would be far wider than the pattern when front/back σ
     dominates. Geometry must live in x/y: a scatter trace with empty x/y
-    renders as nothing (verified in the browser)."""
+    renders as nothing (verified in the browser). `visible=False` ships the
+    trace hidden — in the legend, one click away (see the panel's zone
+    controls)."""
     import math
 
     t = [i * 2 * math.pi / 72 for i in range(73)]
     return {"type": "scatter", "mode": "lines", "name": name,
             "legendgroup": name, "showlegend": True, "hoverinfo": "skip",
+            "visible": True if visible else "legendonly",
             "x": [round(cx + semi_x * math.cos(a), 2) for a in t],
             "y": [round(cy + semi_y * math.sin(a), 2) for a in t],
             "fill": fill, "fillcolor": f"{color}14",
@@ -315,17 +327,25 @@ def _scaled_view(side_lo, side_hi, x_lo, x_hi, slack=CARRY_SLACK_YD):
     any window size. The carry axis gets `slack` yards on each end — no
     tee-to-top scale, no dead space before the first club. The scale is
     BASE_PX_PER_YARD, shrunk only so the carry window still fits the plot
-    width. The plot height is the window width itself (grain paper: 1 yd ×
-    1 yd squares), never below MIN_FIG_HEIGHT, and grows when the side span
-    needs more; the side range is that height divided by the scale, so the
-    window always fills the plot width and the axes are always square.
+    width. Every view shares FAIRWAY_FIG_HEIGHT (wider windows and tall side
+    spans grow past it) so switching club tabs does not bounce the page. The
+    side range keeps at least the carry axis's px/yd — σ circles stay true
+    circles, never ovals from a stretched axis — and grows only up to the
+    fairway plus SIDE_PAD_YD of rough, so extra height shows fairway instead
+    of empty space. A view with no real side span keeps a snug band rather
+    than a wide empty fairway.
     Returns (x_lo, x_hi, side_half, height_px)."""
     x_lo, x_hi = x_lo - slack, x_hi + slack
     span = x_hi - x_lo
     half = 1.1 * (side_hi - side_lo) / 2
     s = min(BASE_PX_PER_YARD, PLOT_WIDTH_PX / span)
-    inner_h = max(span, MIN_FIG_HEIGHT, 2 * half * s)
-    side_half = inner_h / s / 2  # window fills the width; taller if content needs
+    inner_h = max(span, MIN_FIG_HEIGHT, 2 * half * s, FAIRWAY_FIG_HEIGHT)
+    if 2 * half <= 2 * MIN_FIG_HEIGHT / s and half < FAIRWAY_HALF:
+        # no real side span: a band just past the fairway, not a full canvas
+        # of empty rough (the fairway is always drawn, so never show less)
+        side_half = max(half, MIN_FIG_HEIGHT / s / 2, FAIRWAY_HALF)
+    else:  # short content still reads as fairway: the cap is the floor
+        side_half = max(min(inner_h / s / 2, FAIRWAY_HALF + SIDE_PAD_YD), half)
     return x_lo, x_hi, side_half, inner_h + _FIG_MARGIN_V
 
 
@@ -366,62 +386,55 @@ def _gap_bands(zone):
     return bands
 
 
-def fairway_dispersion(shots) -> dict:
-    """Trackman-style dispersion on a 25 yd sample fairway, one view per club
-    plus an 'all' coverage view overlaying every club's 68%/95% circles.
+def fairway_dispersion(shots, zones="68") -> dict:
+    """Trackman-style dispersion on a 25 yd sample fairway: ONE map that
+    overlays every club, where each club is a toggle instead of a tab.
+
+    One trace per club for the shots (named by club) plus its 68% and 95%
+    zone traces (`"<club> 68%"` / `"<club> 95%"`), every trace grouped under
+    its club — so legend clicks and the panel's club buttons can switch a
+    club whole-group on/off. The axes never move when a club is hidden: the
+    view always frames every club's shots and 95% zones.
+
+    `zones` is the default set of circles to draw ("68", "95", "both" or
+    "none"); the other set ships hidden in the legend, one click away.
 
     Rotated map: x = carry, y = side, so the wide distance spread runs across
     the page. Views keep one px/yd on both axes (height set from the side
     span at an assumed panel width) so the zones read as true
-    circles/ellipses; the carry axis frames everything drawn (shots; in the
-    all view also the circles) with CARRY_SLACK_YD yards of slack on
-    each end.
+    circles/ellipses; the carry axis frames everything drawn with
+    CARRY_SLACK_YD yards of slack on each end.
     """
     from .dispersion import aim_zone
 
+    if zones not in ("68", "95", "both", "none"):
+        raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
+    show95 = zones in ("95", "both")
+    show68 = zones in ("68", "both")
     clubs = list(shots.groupby("club")["carry_yd"].mean()
                  .sort_values(ascending=False).index)
     palette = _club_palette(len(clubs))
     zone = aim_zone(shots)
-    figures = {}
-
-    for club, color in zip(clubs, palette):
-        g = shots[shots["club"] == club]
-        crow = next(r for r in zone.to_dict("records") if r["club"] == club)
-        x_left, x_right, side_half, height = _scaled_view(
-            min(float(g["carry_side_yd"].min()), crow["aim_side_yd"] - crow["semi_x_95"]),
-            max(float(g["carry_side_yd"].max()), crow["aim_side_yd"] + crow["semi_x_95"]),
-            min(float(g["carry_yd"].min()), crow["avg_carry_yd"] - crow["semi_y_95"]),
-            max(float(g["carry_yd"].max()), crow["avg_carry_yd"] + crow["semi_y_95"]))
-        light, dark = _club_hue(club, clubs)
-        fig = {"data": _club_scatter(g, color) + [
-            _ellipse_trace(crow["avg_carry_yd"], crow["aim_side_yd"],
-                           crow["semi_y_95"], crow["semi_x_95"],
-                           name=f"{club} 95%", color=light, width=2),
-            _ellipse_trace(crow["avg_carry_yd"], crow["aim_side_yd"],
-                           crow["semi_y_68"], crow["semi_x_68"],
-                           name=f"{club} 68%", color=dark, width=1.5, fill="fill"),
-        ], "layout": _fairway_layout(club, len(g), x_left, x_right, side_half, height),
-            "config": {"displaylogo": False}}
-        fig["layout"]["showlegend"] = True
-        fig["layout"]["legend"] = {"orientation": "h", "yanchor": "top", "y": -0.18,
-                                   "font": {"size": 11}}
-        figures[club] = fig
 
     data = []
     for club, color in zip(clubs, palette):
-        data += _club_scatter(shots[shots["club"] == club], color)[0:1]
+        shots_trace = _club_scatter(shots[shots["club"] == club], color)[0]
+        shots_trace["name"] = club          # legend = club name
+        shots_trace["legendgroup"] = club
+        shots_trace["showlegend"] = True
+        data.append(shots_trace)
     circles = []
     gap_annotations = []
     for row in zone.to_dict("records"):
         light, dark = _club_hue(row["club"], clubs)
         circles.append(_ellipse_trace(row["avg_carry_yd"], row["aim_side_yd"],
                                       row["semi_y_95"], row["semi_x_95"],
-                                      name=f"{row['club']} 95%", color=light, width=2))
+                                      name=f"{row['club']} 95%", color=light,
+                                      width=2, visible=show95))
         circles.append(_ellipse_trace(row["avg_carry_yd"], row["aim_side_yd"],
                                       row["semi_y_68"], row["semi_x_68"],
                                       name=f"{row['club']} 68%", color=dark,
-                                      width=1.5, fill="fill"))
+                                      width=1.5, fill="fill", visible=show68))
     rows = zone.to_dict("records")
     x_left, x_right, side_half, height = _scaled_view(
         min(float(shots["carry_side_yd"].min()),
@@ -442,16 +455,16 @@ def fairway_dispersion(shots) -> dict:
              "x": (lo + hi) / 2, "xanchor": "center",
              "text": label, "showarrow": False,
              "font": {"size": 11, "color": "#b35c00"}})
-    all_layout = _fairway_layout("All clubs", len(shots), x_left, x_right,
-                                 side_half, height)
-    all_layout["shapes"] = shapes
-    all_layout["showlegend"] = True
-    all_layout["legend"] = {"orientation": "h", "yanchor": "top", "y": -0.18,
-                            "font": {"size": 11}}
-    all_layout["annotations"] = all_layout["annotations"] + gap_annotations
-    figures["all"] = {"data": data + circles, "layout": all_layout,
-                      "config": {"displaylogo": False}}
-    return {"tabs": ["all"] + clubs, "figures": figures}
+    layout = _fairway_layout("All clubs", len(shots), x_left, x_right,
+                             side_half, height)
+    layout["shapes"] = shapes
+    layout["showlegend"] = True
+    layout["legend"] = {"orientation": "h", "yanchor": "top", "y": -0.18,
+                        "font": {"size": 11}}
+    layout["annotations"] = layout["annotations"] + gap_annotations
+    figure = {"data": data + circles, "layout": layout,
+              "config": {"displaylogo": False}}
+    return {"clubs": clubs, "figure": figure, "zones": zones}
 
 
 def rolling_spread(rolling_df) -> dict:

@@ -1,10 +1,23 @@
 <div class="panel">
   <h2>Dispersion map</h2>
-  <div class="tabrow" id="{{ tabs_id }}"></div>
+  <div class="tabrow" id="{{ zones_id }}" title="Toggle the dispersion circles; the club buttons (or a legend click) toggle one club.">
+    <span class="muted" style="font-size:.8rem;align-self:center">Circles:</span>
+    <button data-zone="68">68%</button>
+    <button data-zone="95">95%</button>
+  </div>
+  <div class="tabrow" id="{{ clubs_id }}" title="Toggle clubs on the map; the axes never move."
+       {% if fairway.clubs | length <= 1 %}style="display:none"{% endif %}>
+    <span class="muted" style="font-size:.8rem;align-self:center">Show:</span>
+    {% for club in fairway.clubs %}
+    <button data-club="{{ club }}" class="active">{{ club }}</button>
+    {% endfor %}
+    <button data-club="__all" class="active" title="toggle every club at once">All</button>
+  </div>
   <div id="{{ fig_id }}"></div>
   <p class="muted">Distance runs left→right; the target line runs left–right down the
   middle of a 25 yd-wide sample fairway (dashed): shots above/below it are in the
-  rough. All-clubs view overlays each club's 68% (dark) and 95% (light) dispersion
-  ellipses — click a legend item to toggle a club. Shaded vertical bands mark
-  yardage no club's 95% zone covers.</p>
+  rough. Click a club (or its legend entry) to show or hide it — <b>All</b> toggles
+  the whole set; the axes never move. Each club's 68% zone (dark) and 95% zone
+  (light) can be shown above. Shaded vertical bands mark yardage no club's 95%
+  zone covers.</p>
 </div>

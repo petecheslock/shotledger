@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -114,6 +116,27 @@ def test_shots_page_remembers_saved_columns(loaded_client):
     assert ">Spin axis (°)<" not in page.text
 
 
+def test_dispersion_zones_pref_roundtrip(loaded_client):
+    prefix = 'renderFairway("fairway-fig", "fairway-clubs", "fairway-zones", '
+
+    def hidden_traces(html):
+        start = html.index(prefix) + len(prefix)
+        payload = json.loads(html[start:html.index("});", start) + 1])
+        return [t["name"] for t in payload["figure"]["data"]
+                if t.get("visible") == "legendonly"]
+
+    # default: the 95% set ships hidden, one trace per club (fixture has 4)
+    assert sorted(hidden_traces(loaded_client.get("/").text)) == [
+        "50 Wedge 95%", "7 Iron 95%", "8 Iron 95%", "Pitching Wedge 95%"]
+    resp = loaded_client.post("/prefs", json={"dispersion_zones": "both"},
+                              headers={"origin": "http://testserver"})
+    assert resp.status_code == 200 and resp.json()["dispersion_zones"] == "both"
+    assert hidden_traces(loaded_client.get("/").text) == []
+    bad = loaded_client.post("/prefs", json={"dispersion_zones": "fifty"},
+                             headers={"origin": "http://testserver"})
+    assert bad.status_code == 422
+
+
 def test_shots_csv_export(loaded_client):
     resp = loaded_client.get("/shots.csv")
     assert resp.status_code == 200
@@ -169,11 +192,12 @@ def test_dispersion_page_shows_aim_window(loaded_client):
         assert label in resp.text, f"missing window column: {label}"
 
 
-def test_overview_shows_fairway_tabs(loaded_client):
+def test_overview_shows_fairway_club_toggles(loaded_client):
     resp = loaded_client.get("/")
     assert resp.status_code == 200
-    assert 'renderFairway("fairway-fig", "fairway-tabs",' in resp.text
-    assert '"tabs": ["all"' in resp.text or '"tabs":["all"' in resp.text
+    assert 'renderFairway("fairway-fig", "fairway-clubs", "fairway-zones",' in resp.text
+    assert '"7 Iron"' in resp.text          # the clubs list handed to JS
+    assert 'data-club="7 Iron"' in resp.text  # and its clickable chip
     assert "25 yd wide" in resp.text
 
 
@@ -187,10 +211,10 @@ def test_fairway_call_runs_after_function_definition(loaded_client):
         assert 0 <= definition < call, f"{path}: renderFairway called before defined"
 
 
-def test_report_page_shows_fairway_tabs(loaded_client):
+def test_report_page_shows_fairway_club_toggles(loaded_client):
     resp = loaded_client.get(f"/report/{REPORT_ID}")
     assert resp.status_code == 200
-    assert 'renderFairway("fairway-fig", "fairway-tabs",' in resp.text
+    assert 'renderFairway("fairway-fig", "fairway-clubs", "fairway-zones",' in resp.text
 
 
 def test_dispersion_page_window_matches_the_api(loaded_client):

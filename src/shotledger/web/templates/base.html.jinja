@@ -59,23 +59,73 @@
   function renderFig(id, fig) {
     Plotly.newPlot(id, fig.data, fig.layout, fig.config || {displaylogo: false});
   }
-  function renderFairway(divId, tabsId, fairway) {
-    const figs = fairway.figures;
-    const box = document.getElementById(tabsId);
-    if (fairway.tabs.length <= 2) box.style.display = "none";
-    function show(key, btn) {
-      renderFig(divId, figs[key]);
-      box.querySelectorAll("button").forEach(b => b.classList.remove("active"));
-      if (btn) btn.classList.add("active");
+  function renderFairway(divId, clubsId, zonesId, fairway) {
+    const fig = fairway.figure;
+    const clubs = fairway.clubs;
+    const cbox = document.getElementById(clubsId);
+    const zbox = document.getElementById(zonesId);
+    // server preference decides which circle sets start visible ("68" by
+    // default: the map was busy with both); both sets always exist in the
+    // figure, waiting in the legend
+    const on = { "68": true, "95": false };
+    const z = fairway.zones || "68";
+    on["68"] = z === "68" || z === "both";
+    on["95"] = z === "95" || z === "both";
+    // every club starts on; its shots, 68% and 95% traces share its group
+    clubs.forEach(c => on[c] = true);
+    function traceState(t) {
+      const name = t.name || "";
+      const circle = / (68|95)%$/.test(name);
+      const club = circle ? name.replace(/ (68|95)%$/, "") : (t.legendgroup || name);
+      if (!clubs.includes(club)) return t;   // not a club trace
+      const zoneSet = circle ? name.slice(-3) : null;
+      const visible = on[club] && (zoneSet === null || on[zoneSet]);
+      return { ...t, visible: visible ? true : "legendonly" };
     }
-    fairway.tabs.forEach((t, i) => {
-      const b = document.createElement("button");
-      b.textContent = t === "all" ? "All clubs" : t;
-      b.onclick = () => show(t, b);
-      box.appendChild(b);
-      if (i === 0) b.classList.add("active");
+    function paint() {
+      Plotly.newPlot(divId, fig.data.map(traceState), fig.layout,
+                     fig.config || { displaylogo: false });
+    }
+    function syncClubButtons() {
+      const allOn = clubs.every(c => on[c]);
+      cbox.querySelectorAll("button").forEach(b => {
+        const c = b.dataset.club;
+        b.classList.toggle("active", c === "__all" ? allOn : on[c]);
+      });
+    }
+    cbox.querySelectorAll("button").forEach(b => {
+      b.onclick = () => {
+        const c = b.dataset.club;
+        if (c === "__all") {
+          const allOn = clubs.every(x => on[x]);
+          clubs.forEach(x => on[x] = !allOn);  // click again to clear
+        } else on[c] = !on[c];
+        syncClubButtons();
+        paint();
+      };
     });
-    show(fairway.tabs[0], box.querySelector("button"));
+    if (zbox) {
+      function syncZoneButtons() {
+        zbox.querySelectorAll("button").forEach(b =>
+          b.classList.toggle("active", on[b.dataset.zone]));
+      }
+      zbox.querySelectorAll("button").forEach(b => {
+        b.onclick = () => {
+          on[b.dataset.zone] = !on[b.dataset.zone];
+          syncZoneButtons();
+          paint();
+          const zones = on["68"] && on["95"] ? "both"
+            : on["68"] ? "68" : on["95"] ? "95" : "none";
+          fetch("/prefs", { method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ dispersion_zones: zones }) })
+            .catch(() => {});  // local app; a dropped save costs a reload only
+        };
+      });
+      syncZoneButtons();
+    }
+    syncClubButtons();
+    paint();
   }
 </script>
 {% block plots %}{% endblock %}
