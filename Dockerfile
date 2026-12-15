@@ -27,6 +27,12 @@ RUN uv sync --frozen --no-install-project --no-dev --no-editable
 # Jinja templates in src/shotledger/web/templates, which pages.py loads by
 # filesystem path relative to __file__.
 COPY src ./src
+# Stamp the exact commit this image was built from; the web footer shows it.
+# Empty default: a sha-less build still works, the footer just says "unknown".
+ARG BUILD_SHA=""
+ARG BUILD_TIME=""
+RUN printf '"""Generated at image build time; read by shotledger.build_info."""\nSHA = "%s"\nBUILD_TIME = "%s"\n' \
+      "$BUILD_SHA" "$BUILD_TIME" > src/shotledger/_buildinfo.py
 RUN uv sync --frozen --no-dev --no-editable
 
 # The first sync cached the dev group's wheels in the shared cache; --inexact

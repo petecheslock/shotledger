@@ -85,6 +85,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+            BUILD_TIME=${{ github.run_started_at }}
 
       # Guards against an image that builds but cannot serve: /healthz must
       # answer with no volume mounted, which is also how a fresh host starts up.
@@ -93,7 +96,8 @@ jobs:
       - name: Smoke test the image
         if: github.event_name == 'pull_request'
         run: |
-          docker buildx build -t shotledger:smoke --load --provenance=false .
+          docker buildx build -t shotledger:smoke --load --provenance=false \
+            --build-arg BUILD_SHA="${GITHUB_SHA}" .
           docker run -d --name smoke -p 127.0.0.1:8321:8321 shotledger:smoke
           ok=""
           for i in $(seq 1 30); do

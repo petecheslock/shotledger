@@ -41,6 +41,12 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 
     app = FastAPI(title="ShotLedger", docs_url="/api/docs")
     app.state.data_dir = data_dir
+
+    @app.get("/api/version")
+    def api_version():
+        from .build_info import version_info
+        v = version_info()
+        return {"version": v.version, "sha": v.sha, "build_time": v.build_time}
     # None unless SHOTLEDGER_ARCHIVE_DIR is set; scrape routes pass it to ingest.
     from .config import archive_dir_from_env
     app.state.archive_dir = archive_dir_from_env()

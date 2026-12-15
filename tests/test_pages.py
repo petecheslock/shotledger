@@ -304,3 +304,10 @@ def test_scope_links_carry_the_range(loaded_client):
     assert "scope=latest&from=2026-11-01&to=2026-12-31" in resp.text
     resp = loaded_client.get("/dispersion?from=2026-11-01")
     assert "scope=all&from=2026-11-01" in resp.text
+
+
+def test_footer_shows_version_and_sha(loaded_client):
+    from shotledger import __version__
+    resp = loaded_client.get("/")
+    assert f"ShotLedger v{__version__} ·" in resp.text
+    assert "github.com/petecheslock/shotledger/commit/" in resp.text

@@ -80,6 +80,11 @@ def _scope_params(request: Request):
 def register_pages(app: FastAPI, store_fn, load_shots_fn):
     """Attach page routes to the app (created in api.create_app)."""
 
+    # footer identity, available to every template; the answer cannot change
+    # while the process runs
+    from ..build_info import version_info
+    templates.env.globals.setdefault("app_version", version_info())
+
     @app.get("/", response_class=HTMLResponse)
     def overview(request: Request):
         shots = load_shots_fn(request)

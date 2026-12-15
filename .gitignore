@@ -11,3 +11,7 @@ output/
 # data/raw/; that history was rewritten away, so a fresh clone never has it and
 # you just scrape the reports again to rebuild it.
 data/
+
+# Written into the source tree during the Docker build (see Dockerfile); the
+# footer's stamped commit. Dev clones fall back to `git rev-parse`.
+src/shotledger/_buildinfo.py

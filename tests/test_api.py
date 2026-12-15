@@ -342,3 +342,13 @@ def test_api_bad_range_dates_400(client):
     resp = client.get("/api/shots?from=yesterday")
     assert resp.status_code == 400 and "Invalid" in resp.json()["detail"]
     assert client.get("/api/shots?to=13/13/2026").status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# version footer / /api/version
+# ---------------------------------------------------------------------------
+
+def test_api_version_endpoint(client):
+    body = client.get("/api/version").json()
+    assert body["version"] == "0.1.0"
+    assert body["sha"]  # env > _buildinfo > git > "unknown"; never empty
