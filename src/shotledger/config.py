@@ -21,7 +21,7 @@ def archive_dir_from_env() -> Path | None:
 
 
 def resolve_archive_dir(explicit: Path | str | None = None) -> Path | None:
-    """An explicit path (CLI flag / test) wins over SHOTLEDGER_ARCHIVE_DIR."""
+    """An explicit path (caller / test) wins over SHOTLEDGER_ARCHIVE_DIR."""
     return _resolve(explicit) if explicit else archive_dir_from_env()
 
 

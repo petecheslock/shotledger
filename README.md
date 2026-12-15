@@ -2,8 +2,8 @@
 
 Personal golf shot database: scrape TrackMan **share-report** URLs (the
 `web-dynamic-reports.trackmangolf.com/?r=...` links) into a growing local SQLite
-database of your shots, with a web dashboard plus CLI for distance / dispersion
-stats, charts, and CSVs — including trends across all your range sessions.
+database of your shots, with a web dashboard for distance / dispersion stats,
+charts, CSVs, and shot cleanup — including trends across all your range sessions.
 
 No login and no browser scraping: the report page is a React app that pulls full shot
 JSON from `https://golf-player-activities.trackmangolf.com/api/reports/getreport`, and
@@ -14,7 +14,7 @@ this tool calls that API directly with the report id from your share link.
 ```bash
 git clone https://github.com/petecheslock/shotledger.git && cd shotledger
 uv sync
-uv run pytest        # 128 tests, no network and no data/ needed
+uv run pytest        # no network and no data/ needed
 ```
 
 Requires [uv](https://docs.astral.sh/uv/). Python 3.12 comes from `uv.lock`; you do
@@ -46,6 +46,20 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 - **Scrape** — paste one or many TrackMan share URLs and hit Scrape; results appear
   per URL with a link into the fresh session. Re-pasting an old URL is safe (idempotent).
 
+The app is **API-first**: the web app (and its JSON API under `/api/`) is the whole
+interface — `shotledger` itself only starts it. `GET /api/docs` documents everything.
+
+### Hiding bad shots
+
+Every session page (`/report/<id>`) has a **Manage shots** panel: tick shots and
+**Hide** them, or remove the whole import. A hidden shot leaves every stat, chart,
+map, and CSV immediately — and stays hidden through re-scrapes and database rebuilds,
+because the database remembers it as a tombstone. The panel also lists everything
+hidden for that report with its full data, so you can **Unhide** any of them later.
+
+You can also hide straight from the dispersion map: **click any shot dot** to open a
+sidebar with its full details and a Hide button.
+
 Local-only by design: binds 127.0.0.1 and has no auth — don't expose it on your network.
 
 ### Developing with auto-reload
@@ -66,53 +80,18 @@ uv run uvicorn shotledger.web_app:app --reload \
 
 Both restart the *server*, not your browser — hit ⌘R after a change.
 
-### CLI (unchanged, works alongside the web app)
-
-```bash
-# 1. Scrape a report (paste the share URL TrackMan gave you). Idempotent.
-uv run shotledger scrape "https://web-dynamic-reports.trackmangolf.com/?r=XXXX&nd_ballType=Premium&nd_altitude=0&nd_temperature=25..."
-
-# 2. See what's stored
-uv run shotledger list
-
-# 3. Analyze — stats table + charts + CSVs into output/<date>/
-uv run shotledger analyze                 # all stored shots
-uv run shotledger analyze --scope latest  # just your newest session
-uv run shotledger analyze --since 90d     # window (or --since 2026-10-01)
-uv run shotledger analyze --club "7 Iron"
-
-# 4. Trends across sessions (fills in as you scrape more reports)
-uv run shotledger trends
-
-# 5. Rebuild the database from archived raw JSON if it ever gets corrupted
-uv run shotledger rebuild
-
-# 6. The share links behind the history, as CSV/JSONL you can commit or diff
-uv run shotledger list --urls                 # report, date, link, status
-uv run shotledger list --csv reports.csv      # same table, exported
-uv run shotledger archive-links               # rewrite data/links.{csv,jsonl}
-uv run shotledger archive-links --check       # re-open every link and record it
-uv run shotledger archive-links --check --unknown   # …only the unchecked ones
-
-# 7. Offline copies of the report pages, for everything already in data/raw
-uv run shotledger mirror                      # whatever is missing
-uv run shotledger mirror --all                # rebuild every page
-uv run shotledger mirror --serve              # open them without the dashboard
-```
-
 ## Configuration
 
-Everything is configured by environment variable or flag; there is no config file.
+Everything is configured by environment variable (or a `serve` flag); there is no config file.
 
 | Setting | Env var | Flag | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | Data directory | `SHOTLEDGER_DATA_DIR` | `--data-dir` | `./data` | SQLite db + `raw/` report JSON. **The history.** |
-| Raw-JSON archive | `SHOTLEDGER_ARCHIVE_DIR` | `scrape --archive-dir` | *unset = off* | Extra copy of every scraped report's full raw JSON, written to separate storage |
-| Output directory | — | `--output-dir` | `./output` | Charts and CSVs from `analyze` / `trends` (regenerable, disposable) |
+| Raw-JSON archive | `SHOTLEDGER_ARCHIVE_DIR` | — | *unset = off* | Extra copy of every scraped report's full raw JSON, written to separate storage |
 | Bind address | `SHOTLEDGER_HOST` | `serve --host` | `127.0.0.1` | Keep it loopback unless you've added auth |
 | Port | `SHOTLEDGER_PORT` | `serve --port` | `8321` | |
 | Reports API URL | `SHOTLEDGER_API_URL` | — | TrackMan's API | Override for tests/mocks |
-| Mirror report pages | `SHOTLEDGER_MIRROR` | `scrape --no-mirror` | `auto` | `auto` saves an offline copy of each report page while scraping (off unless the reports API really is TrackMan's); `on` / `off` force it |
+| Mirror report pages | `SHOTLEDGER_MIRROR` | — | `auto` | `auto` saves an offline copy of each report page while scraping (off unless the reports API really is TrackMan's); `on` / `off` force it |
 
 Env vars are read at process start, so restart after changing one. `SHOTLEDGER_DATA_DIR`
 is read before argument parsing, which is why the container can set it without a flag.
@@ -126,12 +105,8 @@ never make it into the SQLite table — is written to
 `$SHOTLEDGER_ARCHIVE_DIR/<report-id>.json`.
 
 Point it at a mounted share or NAS so the JSON survives the app, the container, and
-the database:
-
-```bash
-uv run shotledger scrape "https://web-dynamic-reports.trackmangolf.com/?r=XXXX..." \
-  --archive-dir /Volumes/nas/trackman
-```
+the database — set `SHOTLEDGER_ARCHIVE_DIR` before starting the app and every scrape
+writes its copy there.
 
 Behaviour worth knowing:
 
@@ -143,26 +118,26 @@ Behaviour worth knowing:
 - **Directories are created for you**, and `~` is expanded. Relative paths resolve
   against the current directory — use absolute paths in Docker.
 - Re-scraping a report rewrites its archive file with the same content (idempotent).
-- The `--archive-dir` flag overrides `SHOTLEDGER_ARCHIVE_DIR` for that scrape.
 
 ### When the share links expire
 
 TrackMan share URLs stop working, and a report you cannot open is a session you cannot
 re-scrape. Two things keep the history readable:
 
-**The link archive** (`/links`, `shotledger archive-links`) keeps every URL you've ever
+**The link archive** (`/links`) keeps every URL you've ever
 scraped next to the date it was first archived and whether it still resolves. A scrape
-refreshes it; `--check` re-opens each link and records the result. A link that once
+refreshes it; **Check links** re-opens each link and records the result. A link that once
 resolved is never downgraded to *expired* by a later failed check — knowing a URL worked
 is the more useful fact — and `last_seen_at` keeps the day it worked. `links.jsonl` is
 one report per line, so archives from two machines merge by report id
 (`archive.merge_links_jsonl`) instead of fighting in a merge conflict.
 
-**The mirror** (`/mirrors`, `shotledger mirror`) saves a page that runs TrackMan's own
+**The mirror** (`/mirrors`) saves a page that runs TrackMan's own
 report UI against your archived JSON: the app shell and its bundles are copied once into
 `data/mirror/app/`, every TrackMan API host in them is rewritten to a same-origin prefix
 ShotLedger serves, and each report page carries its payload inline. Open `/<report-id>`
-from the dashboard, or `shotledger mirror --serve` for the folder on its own.
+from the dashboard; **Mirror what's missing** and **Rebuild all pages** on `/mirrors`
+write pages for everything in `data/raw`.
 
 - **The JSON is what's preserved.** If `data/raw/<report-id>.json` exists, the mirror
   page can always be rebuilt; the page itself is generated state.
@@ -180,15 +155,9 @@ Per club: shots, longest / avg / middle (median) / middle-60% / shortest carry, 
 bias (`avg_side`, trimmed mean so a shank can't skew it), dispersion size (`side_stdev`),
 and push/pull counts.
 
-Which command writes what, into `output/<date>/`:
-
-| Command | Files |
-| --- | --- |
-| `analyze` | `shots.csv` (every shot, every metric), `club_stats.csv`, `distances.png` (box + strip per club), `dispersion.png` (landing scatter, − left / + right of target) |
-| `dispersion` | `dispersion_stats.csv`, `dispersion_history.csv`, `aim_zone.csv`, `aim_window.csv` |
-| `trends` | `club_history.csv`, `carry_trend.png`, `dispersion_trend.png` |
-
-`trends` needs 2+ scraped sessions; with one it writes placeholder images and says so.
+Everything viewable is exportable from the browser: the Shots page downloads
+`shots.csv` for the current filter, and `/links.csv` / `/links.jsonl` carry the link
+archive.
 
 ## The aim window
 
@@ -230,23 +199,23 @@ ellipses, purple = the headline 95% circle — so you can watch them converge:
 - ellipse **bigger** than the box → you just haven't hit enough shots with that club
   yet, so the box is flattering you.
 
-`aim_window.csv` comes out of `shotledger dispersion` alongside the other CSVs, and
-the same data is served at `GET /api/dispersion/window`.
+The same data is served at `GET /api/dispersion/window`.
 
 ## Data layout
 
 - `data/raw/<report-id>.json` — verbatim API responses (source of truth)
-- `data/shotledger.db` — SQLite: `reports` + `shots` tables, append per scrape
+- `data/shotledger.db` — SQLite: `reports` + `shots` tables, append per scrape; plus
+  `hidden_shots` tombstones for shots you removed (see
+  [Hiding bad shots](#hiding-bad-shots))
 - `data/prefs.json` — your dashboard view preferences
 - `data/links.csv` / `data/links.jsonl` — every share URL you've scraped, with the
   date it was first archived and whether it still opens. Rewritten after each scrape;
   the JSONL is one report per line so two machines' archives merge cleanly in git
 - `data/mirror/` — the copied TrackMan report app (`app/`) and one page per report,
   which opens that report from `data/raw` with no link and no login. Generated state:
-  delete it and `shotledger mirror` rebuilds it
+  delete it and **Rebuild all pages** on `/mirrors` recreates it
 - `<archive-dir>/<report-id>.json` — optional long-term copy of the raw JSON
   (`SHOTLEDGER_ARCHIVE_DIR`, see [Configuration](#configuration))
-- `output/<run>/` — charts and CSVs (gitignored, regenerable)
 
 **None of `data/` is source code and none of it is in the container image.** It is
 runtime state that must outlive both the process and the container.
@@ -258,7 +227,7 @@ index), launch/direction/landing angles, curve, peak height, low point, impact,
 smash, club category, handedness, and tee position. Everything else in the report
 (ball + club 3D trajectory point arrays, video references, player, device, settings)
 lives in the raw JSON archive; add any of it to the queryable table later by
-extending `parser.SHOT_COLUMNS` and running `shotledger rebuild`.
+extending `parser.SHOT_COLUMNS` and pressing **Rebuild database** on `/links`.
 
 ## Container image
 
@@ -285,11 +254,11 @@ git tag v1.0.0 && git push origin v1.0.0
 
 The image is `python:3.12-slim` + the installed package, runs as the non-root user
 `shotledger` (uid 10001), listens on 8321, and has a `HEALTHCHECK` that polls
-`/healthz`. Entrypoint is the CLI: `docker run <image> list`, `<image> analyze`, and
-the default `<image> serve`.
+`/healthz`. The entrypoint is `shotledger` and the default command is `serve`; there
+is nothing else to run — the app is the interface.
 
 The image contains **no data**. `/data` and `/archive` are empty directories meant to
-be volumes; `/app/output` is writable and disposable.
+be volumes.
 
 ## Running it on another host
 
@@ -368,27 +337,16 @@ directory` if none is present. Either install one, or use the `podman run` form 
 command above. On SELinux hosts (Fedora/RHEL) append `:z` to each `-v` so uid 10001 can
 write the mounts: `-v ~/shotledger/data:/data:z`.
 
-### Running commands in the container
+### Checking on the container
 
-The image's `ENTRYPOINT` is `shotledger` and its `CMD` is `serve`, which means the
-**entrypoint applies only when you start the container** — not to `exec`. Prefix the CLI
-name or you get `executable file 'analyze' not found in $PATH`:
-
-```bash
-docker exec shotledger shotledger list       # right
-docker exec shotledger list                  # wrong — no such command
-docker exec shotledger python -c "…"         # right — python is on PATH
-```
-
-Useful once it's running:
+The image's `ENTRYPOINT` is `shotledger` and its `CMD` is `serve` — the app does the
+rest, so there are no maintenance commands to run inside it. When you do `exec` into
+it, remember the entrypoint does **not** apply to `exec`:
 
 ```bash
-docker exec shotledger shotledger list                    # what is stored
-docker exec shotledger shotledger analyze                 # charts + CSVs -> /app/output
-docker exec shotledger shotledger dispersion              # + aim_window.csv
-docker exec shotledger shotledger scrape "<share-url>"    # add a session
-docker logs --tail 50 shotledger                          # serve logs
-curl -fsS http://127.0.0.1:8321/healthz                   # {"status":"ok"}
+docker exec shotledger python -c "…"   # python is on PATH
+docker logs --tail 50 shotledger       # serve logs
+curl -fsS http://127.0.0.1:8321/healthz  # {"status":"ok"}
 ```
 
 `GET /healthz` returns `{"status":"ok"}` and is what the image's `HEALTHCHECK` polls
@@ -414,29 +372,29 @@ docker restart shotledger
 
 Then re-point the archive somewhere durable (`SHOTLEDGER_ARCHIVE_DIR` + volume) and
 restart. Share links may have expired, but `data/raw/` means the JSON you already
-have is safe, and `shotledger rebuild` can regenerate the db from it.
+have is safe, and **Rebuild database** on `/links` can regenerate the db from it.
 
 ### Restoring the shot history
 
 A fresh clone has **no shots**: `data/` is gitignored and absent from every commit, and
 the image ships no data. The share URLs are the source of truth — the API needs no login:
-
-```bash
-uv run shotledger scrape "<share-url>"     # or paste many URLs on the Scrape page
-```
+paste them on the **Scrape** page.
 
 If the database is lost but you still have the JSON (`data/raw/` or the archive dir),
-rebuild without touching the network — each file is a verbatim report, so this restores
-everything the db held:
+restore without touching the network — each raw file is a verbatim report, so this
+rebuilds everything the db held:
 
 ```bash
 cp /path/to/archive/*.json ./data/raw/
-uv run shotledger rebuild        # → "Rebuilt database from ./data/raw: N shots."
+uv run shotledger serve   # then press "Rebuild database" on /links
 ```
+
+To bring hidden shots back with the rest, clear the tombstones first
+(`DELETE FROM hidden_shots` in `shotledger.db`) and then rebuild.
 
 The raw JSON stores its report `Id` but **not** its share URL, so a rebuilt library cannot
 tell you which link to re-scrape. Save the URLs separately when you first scrape them.
-Verify any restore with `shotledger list` and the Overview page.
+Verify any restore on the Overview page.
 
 ### Upgrading
 
@@ -466,9 +424,7 @@ print('backed up', dst.execute('select count(*) from shots').fetchone()[0], 'sho
 ```
 
 Or stop the container first and copy the directory. `archive/` is append-only JSON, so
-it copies cleanly any time. `output/` is deliberately not backed up — regenerate it with
-`docker exec shotledger shotledger analyze` (note the doubled `shotledger`: see
-[Running commands in the container](#running-commands-in-the-container)).
+it copies cleanly any time.
 
 ## Tests
 
@@ -476,8 +432,8 @@ it copies cleanly any time. `output/` is deliberately not backed up — regenera
 uv run pytest
 ```
 
-The suite includes an end-to-end test that runs the real CLI against a local mock of
-the reports API using a captured report whose identity fields are synthetic — see
+The suite includes an end-to-end test of the ingest flow against a local mock of the
+reports API using a captured report whose identity fields are synthetic — see
 [Notes](#notes). It needs no network and no `data/` directory.
 
 ## Notes
@@ -498,8 +454,8 @@ the reports API using a captured report whose identity fields are synthetic — 
   the URL and sent to the API, and stored per report for apples-to-apples comparisons.
 - Distances are auto-detected as metres or millimetres (TrackMan changed units between
   releases) via magnitude heuristics in `src/shotledger/units.py`.
-- Design docs for the three major pieces are in [`docs/plans/`](docs/plans) — the scraper,
-  the web app, and the dispersion views. They predate some of the code, so trust the code
+- Design docs are in [`docs/plans/`](docs/plans) — the scraper, the web app, the
+  dispersion views, and the fairway map. They predate some of the code, so trust the code
   and this README where they disagree; they're still the fastest way to understand *why*
   a piece is shaped the way it is.
 

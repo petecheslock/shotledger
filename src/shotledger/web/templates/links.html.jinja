@@ -12,6 +12,7 @@ links you can still open.</p>
   <a href="/links.jsonl">Download JSON Lines</a>
   <button class="primary" id="check" onclick="checkLinks()">Check live links</button>
   <button id="checkUnknown" onclick="checkLinks(1)">Check unchecked only</button>
+  <button id="rebuild" onclick="rebuildDb()" title="Re-derive every shot from data/raw/*.json">Rebuild database</button>
   <span id="status" class="muted"></span>
 </div>
 
@@ -25,8 +26,8 @@ links you can still open.</p>
 {% if missing %}
 <div class="panel">
   <h2>{{ missing | length }} report{{ 's' if missing | length != 1 }} with JSON but no shots</h2>
-  <p class="muted">Raw JSON is archived but no shots are stored. Run
-  <code>shotledger rebuild</code> to re-derive them.</p>
+  <p class="muted">Raw JSON is archived but no shots are stored. Press
+  <b>Rebuild database</b> above to re-derive them (hidden shots stay hidden).</p>
 </div>
 {% endif %}
 
@@ -83,6 +84,24 @@ links you can still open.</p>
     }
     document.getElementById("check").disabled = false;
     document.getElementById("checkUnknown").disabled = false;
+  }
+  async function rebuildDb() {
+    if (!confirm("Re-derive every shot from the archived raw JSON?\n" +
+                 "Hidden shots stay hidden.")) return;
+    const status = document.getElementById("status");
+    status.textContent = "rebuilding from raw JSON …";
+    document.getElementById("rebuild").disabled = true;
+    try {
+      const resp = await fetch("/api/reports/rebuild", {method: "POST"});
+      const body = await resp.json();
+      status.innerHTML = resp.ok
+        ? `<span class="ok">rebuilt ${body.rebuilt} shot(s)</span>`
+        : `<span class="err">${body.detail || resp.status}</span>`;
+      if (resp.ok) setTimeout(() => location.reload(), 900);
+    } catch (e) {
+      status.innerHTML = `<span class="err">${e}</span>`;
+    }
+    document.getElementById("rebuild").disabled = false;
   }
 </script>
 {% endblock %}

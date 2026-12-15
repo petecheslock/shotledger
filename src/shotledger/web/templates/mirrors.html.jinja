@@ -9,13 +9,14 @@ them without a login.</p>
 
 <div class="toolbar">
   <button class="primary" id="build" onclick="buildMirrors()">Mirror what's missing</button>
+  <button id="rebuild" onclick="rebuildMirrors()">Rebuild all pages</button>
   <span id="status" class="muted"></span>
 </div>
 
 {% if not app_copied %}
 <div class="panel">
   <h2>No app copy yet</h2>
-  <p class="muted">Run <code>shotledger mirror</code> once to copy the report app
+  <p class="muted">Use <b>Rebuild all pages</b> once to copy the report app
   (its HTML, JS and CSS, about 2.5 MB) into <code>data/mirror/app</code>.</p>
 </div>
 {% endif %}
@@ -38,15 +39,15 @@ them without a login.</p>
   </table>
   {% else %}
   <p class="muted">Nothing mirrored yet. Scraping a report builds its page;
-  <code>shotledger mirror</code> builds pages for everything already in
+  <b>Rebuild all pages</b> builds pages for everything already in
   <code>data/raw</code>.</p>
   {% endif %}
 </div>
 
-<p class="muted">To take the archive with you: copy <code>data/mirror</code> and run
-<code>shotledger mirror --serve</code> against it, or serve the folder with any static
-server. Opening the files directly shows the page but not the report, because browsers
-will not let a <code>file://</code> page read its own scripts' data.</p>
+<p class="muted">To take the archive with you: copy <code>data/mirror</code> and serve
+that folder with any static server. Opening the files directly shows the page but not
+the report, because browsers will not let a <code>file://</code> page read its own
+scripts' data.</p>
 {% endblock %}
 {% block plots %}
 <script>
@@ -65,6 +66,22 @@ will not let a <code>file://</code> page read its own scripts' data.</p>
       status.innerHTML = `<span class="err">${e}</span>`;
     }
     document.getElementById("build").disabled = false;
+  }
+  async function rebuildMirrors() {
+    const status = document.getElementById("status");
+    status.textContent = "rewriting every page …";
+    document.getElementById("rebuild").disabled = true;
+    try {
+      const resp = await fetch("/api/mirror/rebuild", {method: "POST"});
+      const body = await resp.json();
+      status.innerHTML = resp.ok
+        ? `<span class="ok">rebuilt ${body.mirrored} page(s)</span>`
+        : `<span class="err">${body.detail || resp.status}</span>`;
+      if (resp.ok) setTimeout(() => location.reload(), 800);
+    } catch (e) {
+      status.innerHTML = `<span class="err">${e}</span>`;
+    }
+    document.getElementById("rebuild").disabled = false;
   }
 </script>
 {% endblock %}

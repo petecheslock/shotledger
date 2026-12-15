@@ -11,8 +11,8 @@ data dir so they ride along with every backup of `raw/`:
   machines appending reports never conflict in git and `git log -p links.jsonl`
   reads as a timeline of your sessions.
 
-`shotledger archive-links` writes both, `shotledger check-links` refreshes the
-liveness columns, and the dashboard does both automatically after every scrape.
+The dashboard writes both after every scrape (`/links.csv`, `/links.jsonl`), and
+the link-check action refreshes the liveness columns.
 """
 
 import csv
@@ -71,7 +71,7 @@ def archive_links(store: Store, data_dir: Path, check: bool = False,
     """Write the link archive for every stored report and return it as a table.
 
     Nothing is fetched unless you pass `check=True`, so the everyday path (called
-    after a scrape, from the CLI or the dashboard) is cheap and offline.
+    after a scrape) is cheap and offline.
 
     A link that comes back **expired** never overwrites a link that was alive:
     knowing a URL used to work is worth more than knowing it doesn't now.

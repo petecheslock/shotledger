@@ -10,7 +10,6 @@ import sqlite3
 
 import pandas as pd
 import pytest
-from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from conftest import REPORT_ID, SHARE_URL
@@ -471,44 +470,3 @@ def test_mirrored_report_page_is_served_at_its_id(client):
     redirect = client_.get(f"/mirror/{REPORT_ID}", follow_redirects=False)
     assert redirect.status_code == 307 and redirect.headers["location"] == f"/{REPORT_ID}"
 
-
-# ---------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------
-
-@pytest.fixture
-def cli(tmp_path, monkeypatch):
-    """A data dir with one scraped report and no archive/mirror config."""
-    monkeypatch.delenv("SHOTLEDGER_ARCHIVE_DIR", raising=False)
-    monkeypatch.delenv("SHOTLEDGER_API_URL", raising=False)
-    scrape(tmp_path, sample_report=_load_fixture())
-
-    def invoke(*args):
-        from shotledger.cli import main
-        return CliRunner().invoke(main, ["--data-dir", str(tmp_path), *args])
-    return invoke
-
-
-def _load_fixture():
-    from conftest import FIXTURE
-    return json.loads(FIXTURE.read_text())
-
-
-def test_cli_archive_lists_urls_and_writes_files(cli, tmp_path):
-    result = cli("archive-links")
-    assert result.exit_code == 0, result.output
-    assert REPORT_ID in result.output and SHARE_URL in result.output
-    assert (tmp_path / "links.csv").exists() and (tmp_path / "links.jsonl").exists()
-
-
-def test_cli_list_shows_urls(cli):
-    result = cli("list", "--urls")
-    assert result.exit_code == 0, result.output
-    assert SHARE_URL in result.output
-
-
-def test_cli_list_csv_export(cli, tmp_path):
-    out = tmp_path / "reports.csv"
-    result = cli("list", "--csv", str(out))
-    assert result.exit_code == 0, result.output
-    assert out.exists() and REPORT_ID in out.read_text()

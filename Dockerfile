@@ -48,9 +48,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 WORKDIR /app
 COPY --from=builder --chown=shotledger:shotledger /app/.venv /app/.venv
-# Writable cwd so the CLI can write charts/CSVs to ./output without a volume.
-RUN mkdir -p /app/output && chown shotledger:shotledger /app/output
-
 USER shotledger
 EXPOSE 8321
 

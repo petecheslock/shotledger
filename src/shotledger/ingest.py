@@ -1,4 +1,4 @@
-"""Shared scrape-and-store flow used by both the CLI and the web app."""
+"""Shared scrape-and-store flow behind the web app's ingest API."""
 
 import json
 import sys
@@ -98,7 +98,7 @@ def _mirror(data_dir: Path, report_id: str, payload: dict):
     """Best-effort offline copy of the report page.
 
     A scrape is already committed when this runs, and the mirror is regenerable
-    from the raw JSON at any time (`shotledger mirror`), so warn and move on.
+    from the raw JSON at any time (the Mirrors page rebuilds it), so warn and move on.
     The warning goes to stdout, not stderr: the dashboard shows this flow's output
     in the browser, and `ingest` is called from request handlers where the stderr
     stream may already be gone.

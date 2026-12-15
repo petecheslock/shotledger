@@ -5,21 +5,20 @@ and it POSTs the report id to TrackMan's reports API and renders what comes back
 When the link expires, the page opens but shows nothing — your shots are gone from
 the browser even though they are sitting in `data/raw/`.
 
-The mirror fixes that. `shotledger mirror` copies the remote report page and its
+The mirror fixes that. The app copies the remote report page and its
 JS/CSS once into `data/mirror/app` and writes one page per report into
 `data/mirror/<report-id>.html`. Then:
 
 - the dashboard serves those pages too — `/mirror` lists them, `/<report-id>`
   opens one, and the app's API calls are answered from your local raw JSON;
-- `shotledger mirror --serve` serves the folder for the same thing without the
-  dashboard, and you can also just open the file;
 - either way the report renders from data on your own disk, with no network.
+  (To carry the archive elsewhere, serve `data/mirror` with any static server.)
 
 The remote API's absolute URLs are rewritten to same-origin prefixes the
 dashboard serves, and the app's own origin gets a `<base>` tag so anything the
 mirror does not copy (analytics, help links) still goes to TrackMan.
 
-The mirror is generated state, like `output/`: it never holds information that
+The mirror is generated state: it never holds information that
 `data/raw/` doesn't, so it is safe to delete and rebuild, and it is not archived.
 """
 
@@ -138,25 +137,6 @@ def mirror_app(mirror_dir: Path, get=None) -> list[str]:
     (target_dir / "index.html").write_text(html)
     write_loader(mirror_dir)
     return sorted(written)
-
-
-def serve_as_file(mirror_dir: Path, host: str = "127.0.0.1", port: int = 8322):
-    """Serve `data/mirror` over HTTP so saved pages can run their XHR.
-
-    A `file://` page cannot fetch its report JSON or its rewritten chunks, so the
-    export needs a static server — this one, or any other that serves the folder.
-    """
-    import http.server
-    import functools
-
-    mirror_dir = Path(mirror_dir).resolve()
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
-                                directory=str(mirror_dir))
-    with http.server.ThreadingHTTPServer((host, port), handler) as httpd:
-        print(f"Mirrored TrackMan reports on http://{host}:{port}/")
-        for page in sorted(mirror_dir.glob("*.html")):
-            print(f"  http://{host}:{port}/{page.name}")
-        httpd.serve_forever()
 
 
 def page_html(report_id: str, payload_json: str, shell: str,
@@ -388,7 +368,7 @@ def mirror_all(data_dir: Path, only_missing: bool = True, get=None) -> list[Path
 
     The app shell is copied once, then each page is built from the raw JSON you
     already have — so after the first run this needs no network, which is the
-    point of running it after `shotledger rebuild` and not only as you go.
+    point of running it after a db rebuild and not only as you go.
     """
     data_dir = Path(data_dir)
     raw_dir = data_dir / "raw"
