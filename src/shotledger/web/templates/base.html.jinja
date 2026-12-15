@@ -51,6 +51,11 @@
     #shot-panel .hide-btn { margin-top: .9rem; background: #b00020; border: 0; color: #fff;
       border-radius: 8px; padding: .5rem .9rem; cursor: pointer; }
     #shot-panel .hide-btn:disabled { opacity: .5; cursor: default; }
+    button.primary { background: var(--accent); border: 1px solid var(--accent); color: #fff;
+      border-radius: 8px; padding: .35rem .9rem; cursor: pointer; }
+    button.danger { background: #b00020; border: 0; color: #fff; border-radius: 8px;
+      padding: .4rem 1rem; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
     #shot-table tbody tr.shot-row:hover { background: #eef5fb; }
   </style>
 </head>
@@ -64,6 +69,7 @@
   <a href="/links" class="{{ 'active' if active == 'links' }}">Links</a>
   <a href="/mirrors" class="{{ 'active' if active == 'mirrors' }}">Mirrors</a>
   <a href="/scrape" class="{{ 'active' if active == 'scrape' }}">Scrape</a>
+  <a href="/system" class="{{ 'active' if active == 'system' }}">System</a>
 </header>
 <main>
 {% block content %}{% endblock %}

@@ -1,0 +1,118 @@
+{% extends "base.html.jinja" %}
+{% block title %}System — ShotLedger{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>Identity</h2>
+  <table>
+    <tr><td class="left">Version</td><td>v{{ s.version }}</td></tr>
+    <tr><td class="left">Commit</td>
+        <td class="left"><a href="https://github.com/petecheslock/shotledger/commit/{{ s.sha }}"
+            rel="noreferrer" target="_blank">{{ s.short_sha }}</a></td></tr>
+    <tr><td class="left">Built</td><td>{{ s.build_time }}</td></tr>
+    <tr><td class="left">Uptime</td><td>{{ uptime }} (process {{ s.pid }})</td></tr>
+    <tr><td class="left">Serving on</td><td>{{ s.host }}:{{ s.port }}</td></tr>
+  </table>
+  <p class="muted" style="font-size:.8rem">Restarting exits this process; systemd starts the
+  container again a few seconds later and pulls the newest image.</p>
+  <button class="danger" id="restart-btn" onclick="restartApp()">Restart app</button>
+  <span id="restart-status" class="muted"></span>
+</div>
+
+<div class="panel">
+  <h2>Data &amp; storage</h2>
+  <table>
+    <tr><th class="left"></th><th>Path</th><th>Contents</th><th>Size</th><th class="left">Newest</th></tr>
+    <tr>
+      <td class="left">Database</td><td class="left">{{ s.db.path }}</td>
+      <td>{{ s.db.shots }} shots · {{ s.db.hidden }} hidden · {{ s.db.reports }} reports</td>
+      <td>{{ s.db.size_h }}</td><td></td>
+    </tr>
+    <tr>
+      <td class="left">Raw JSON</td><td class="left">{{ s.raw.path }}</td>
+      <td>{{ s.raw.files }} file(s)</td><td>{{ s.raw.size_h }}</td>
+      <td class="left">{{ s.raw.newest or "—" }}</td>
+    </tr>
+    <tr>
+      <td class="left">Mirror pages</td><td class="left">{{ s.mirror.path }}</td>
+      <td>{{ s.mirror.files }} file(s)</td><td>{{ s.mirror.size_h }}</td>
+      <td class="left">{{ s.mirror.newest or "—" }}</td>
+    </tr>
+    <tr>
+      <td class="left">Long-term archive</td>
+      <td class="left">{{ s.archive or "not configured (SHOTLEDGER_ARCHIVE_DIR unset)" }}</td>
+      <td></td><td></td><td class="left"></td>
+    </tr>
+  </table>
+  <p class="muted" style="font-size:.85rem">Disk: {{ s.disk.free_h }} free of {{ s.disk.total_h }}
+  {%- if s.disk.pct is not none %} ({{ s.disk.pct }}% free){% endif %}</p>
+  <button id="backup-btn" onclick="backupNow()">Back up database now</button>
+  <span id="backup-status" class="muted"></span>
+  {% if s.backups %}
+  <table style="margin-top:.6rem">
+    <tr><th class="left">Backups ({{ s.backups|length }})</th><th>Size</th><th class="left">Created</th></tr>
+    {% for b in s.backups %}
+    <tr><td class="left">{{ b.name }}</td><td>{{ b.size_h }}</td><td class="left">{{ b.time }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Health checks</h2>
+  <table>
+    {% for c in s.health %}
+    <tr>
+      <td class="left">
+        {%- if c.ok %}<span class="ok">✓</span>
+        {%- elif c.ok is none %}<span class="muted">–</span>
+        {%- else %}<span class="err">✗</span>{% endif %}
+        {{ c.name }}
+      </td>
+      <td class="left muted">{{ c.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}
+{% block plots %}
+<script>
+  async function restartApp() {
+    if (!confirm("Restart ShotLedger? The app will be unreachable for a few seconds while " +
+                 "systemd brings it back on the newest image.")) return;
+    const status = document.getElementById("restart-status");
+    document.getElementById("restart-btn").disabled = true;
+    status.textContent = "Restarting… this page will retry automatically.";
+    const ping = setInterval(async () => {
+      try {
+        const r = await fetch("/healthz", {cache: "no-store"});
+        if (r.ok) { clearInterval(ping); location.reload(); }
+      } catch (e) { /* still down */ }
+    }, 2000);
+    try {
+      await fetch("/api/system/restart", {method: "POST"});
+    } catch (e) { /* the connection dying mid-response is the expected outcome */ }
+  }
+
+  async function backupNow() {
+    const status = document.getElementById("backup-status");
+    const btn = document.getElementById("backup-btn");
+    btn.disabled = true;
+    status.textContent = "Backing up…";
+    try {
+      const resp = await fetch("/api/system/backup", {method: "POST"});
+      const body = await resp.json();
+      if (resp.ok) {
+        status.textContent = `${body.name} (${body.size_h}, ${body.shots} shots)` +
+          (body.pruned.length ? ` · pruned ${body.pruned.join(", ")}` : "");
+        setTimeout(() => location.reload(), 1200);
+      } else {
+        status.textContent = body.detail || resp.status;
+        btn.disabled = false;
+      }
+    } catch (e) {
+      status.textContent = String(e);
+      btn.disabled = false;
+    }
+  }
+</script>
+{% endblock %}

@@ -352,3 +352,50 @@ def test_api_version_endpoint(client):
     body = client.get("/api/version").json()
     assert body["version"] == "0.1.0"
     assert body["sha"]  # env > _buildinfo > git > "unknown"; never empty
+
+
+# ---------------------------------------------------------------------------
+# system endpoints
+# ---------------------------------------------------------------------------
+
+def test_system_restart_exits_via_injected_fn(client):
+    calls = []
+    client.app.state.shutdown_fn = lambda: calls.append(1)
+    resp = client.post("/api/system/restart", headers={"origin": "http://testserver"})
+    assert resp.status_code == 200 and resp.json()["restarting"] is True
+    import time
+    time.sleep(0.8)  # the timer fires after the response, like the real thing
+    assert calls == [1]
+
+
+def test_system_restart_requires_same_origin(client):
+    resp = client.post("/api/system/restart", headers={"origin": "http://evil.example"})
+    assert resp.status_code == 403
+
+
+def test_system_backup_creates_file(client):
+    post_scrape(client)
+    resp = client.post(
+        "/api/system/backup", headers={"origin": "http://testserver"})
+    assert resp.status_code == 200
+    body = resp.json()
+    target = client.app.state.data_dir / body["name"]
+    assert target.exists() and body["shots"] > 0
+    # the copy is a real, openable database
+    import sqlite3
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT COUNT(*) FROM shots").fetchone()[0] == body["shots"]
+    conn.close()
+
+
+def test_system_backup_prunes_old(client):
+    post_scrape(client)
+    data_dir = client.app.state.data_dir
+    for i in range(7):  # more than BACKUP_KEEP, newest first by name
+        (data_dir / f"shotledger-backup-2025010{i}-00000{i}.db").write_bytes(b"x")
+    resp = client.post("/api/system/backup",
+                       headers={"origin": "http://testserver"})
+    assert resp.status_code == 200
+    assert len(resp.json()["pruned"]) >= 3
+    remaining = list(data_dir.glob("shotledger-backup-*.db"))
+    assert len(remaining) == 5

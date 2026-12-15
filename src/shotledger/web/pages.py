@@ -247,6 +247,16 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     def scrape_page(request: Request):
         return templates.TemplateResponse(request, "scrape.html.jinja", {"active": "scrape"})
 
+    @app.get("/system", response_class=HTMLResponse)
+    def system_page(request: Request):
+        from .. import system as system_mod
+        status = system_mod.system_status(_data_dir(request), system_mod._started_monotonic)
+        return templates.TemplateResponse(request, "system.html.jinja", {
+            "active": "system",
+            "s": status,
+            "uptime": system_mod.uptime_str(status["uptime_s"]),
+        })
+
     @app.get("/prefs")
     def prefs_get(request: Request):
         return _prefs(request)

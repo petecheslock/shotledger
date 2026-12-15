@@ -331,3 +331,20 @@ def test_display_shots_carry_ids_even_when_columns_deselected(loaded_client):
     rows = _display_shots(store.load_shots(), ["session_date", "club", "carry_yd"])
     assert rows and all(r["report_id"] and r["shot_id"] for r in rows)
     assert "<th>Report</th>" not in resp.text  # the columns really are deselected
+
+
+def test_system_page_shows_identity_storage_health(loaded_client):
+    resp = loaded_client.get("/system")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "Restart app" in body
+    assert "Back up database now" in body
+    assert "shotledger.db" in body          # db path shown
+    assert "Database integrity" in body     # health section
+    assert "Long-term archive" in body
+    assert "40 shots" in body               # counts from the loaded fixture
+    assert "/api/system/restart" in body    # the wired button
+
+
+def test_system_page_nav_link(loaded_client):
+    assert '<a href="/system"' in loaded_client.get("/").text

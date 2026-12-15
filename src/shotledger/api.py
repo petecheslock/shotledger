@@ -224,6 +224,43 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         return {"mirrored": len(pages), "reports": [p.stem for p in pages]}
 
     # ------------------------------------------------------------------
+    # System
+    # ------------------------------------------------------------------
+
+    from . import system as system_mod
+
+    def _sigterm_self():
+        import os
+        import signal
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    # injectable so tests never kill the pytest process
+    app.state.shutdown_fn = _sigterm_self
+
+    @app.post("/api/system/restart")
+    def api_system_restart(request: Request):
+        """Exit so the supervisor brings us back — on systemd with
+        Restart=always and Pull=always, that means the newest image.
+
+        SIGTERM, not os._exit: uvicorn's handler finishes in-flight requests,
+        and the exit still counts as a clean stop. The response goes out first;
+        the kill happens after this tick of the event loop.
+        """
+        _check_origin(request)
+        import threading
+        threading.Timer(0.4, app.state.shutdown_fn).start()
+        return {"restarting": True,
+                "note": "Process is exiting; systemd should restart it in seconds."}
+
+    @app.post("/api/system/backup")
+    def api_system_backup(request: Request):
+        _check_origin(request)
+        try:
+            return system_mod.create_backup(data_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc))
+
+    # ------------------------------------------------------------------
     # Pages
     # ------------------------------------------------------------------
 
