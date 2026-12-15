@@ -348,3 +348,32 @@ def test_system_page_shows_identity_storage_health(loaded_client):
 
 def test_system_page_nav_link(loaded_client):
     assert '<a href="/system"' in loaded_client.get("/").text
+
+
+def test_manage_shot_tables_round_like_sidebar(loaded_client):
+    resp = loaded_client.get("/report/" + _first_report_id(loaded_client))
+    assert resp.status_code == 200
+    from shotledger.store import Store
+    store = Store(loaded_client.app.state.data_dir / "shotledger.db")
+    raw = store.load_shots()
+    # find a value that WOULD render unrounded, proving the filter ran
+    carry = float(raw["carry_yd"].iloc[0])
+    assert carry != round(carry)
+    assert str(int(round(carry))) in resp.text
+    # every numeric cell in the manage tables must render as an integer or
+    # x.yy; a bare key name (filter misapplied) must never appear as a value
+    import re
+    manage = (resp.text.split("Manage shots")[1]  # keys appear in the sidebar JS
+              .split("<script>")[0])             # so cut the slice before it
+    cells = re.findall(r"<td[^>]*>([^<]*)</td>", manage)
+    metric_cells = [c for c in cells
+                    if re.fullmatch(r"-?\d+(\.\d+)?", c.strip() or "x")]
+    assert metric_cells, "no metric cells found at all"
+    assert not [c for c in metric_cells if "." in c and len(c.split(".")[1]) > 2]
+    assert "carry_yd" not in manage
+
+
+def _first_report_id(client):
+    import json
+    reports = json.loads(client.get("/api/reports").content)
+    return reports[0]["report_id"]

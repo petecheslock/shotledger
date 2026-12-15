@@ -10,12 +10,16 @@ from fastapi.templating import Jinja2Templates
 
 from .. import figures
 from ..archive import archive_links, build_records
-from ..columns import ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS, resolve_columns
+from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS,
+                       format_metric, resolve_columns)
 from ..mirror import mirrored_report_ids
 from ..stats import club_history, club_stats
 from ..urlutil import parse_share_url
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+# {{ value | metric("carry_yd") }} in templates: the sidebar's rounding rules
+# (whole yards/mph/rpm, smash to 2 dp, impact in mm) applied server-side too.
+templates.env.filters["metric"] = format_metric
 
 
 def _date_params(request: Request):

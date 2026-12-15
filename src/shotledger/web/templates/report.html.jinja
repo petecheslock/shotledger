@@ -55,8 +55,12 @@
       <td class="left"><input type="checkbox" class="shot-pick" value="{{ s.shot_id }}"></td>
       <td class="left muted">{{ s.shot_time or '—' }}</td>
       <td class="left">{{ s.club }}</td>
-      <td>{{ s.carry_yd }}</td><td>{{ s.carry_side_yd }}</td><td>{{ s.total_yd }}</td>
-      <td>{{ s.spin_rate_rpm }}</td><td>{{ s.club_speed_mph }}</td><td>{{ s.smash_factor }}</td>
+      <td>{{ s.carry_yd | metric("carry_yd") }}</td>
+      <td>{{ s.carry_side_yd | metric("carry_side_yd") }}</td>
+      <td>{{ s.total_yd | metric("total_yd") }}</td>
+      <td>{{ s.spin_rate_rpm | metric("spin_rate_rpm") }}</td>
+      <td>{{ s.club_speed_mph | metric("club_speed_mph") }}</td>
+      <td>{{ s.smash_factor | metric("smash_factor") }}</td>
     </tr>
     {% endfor %}
   </table>
@@ -94,10 +98,10 @@
       </td>
       <td class="left muted">{{ s.shot_time or '—' }}</td>
       <td class="left">{{ s.club or '—' }}</td>
-      <td>{{ s.carry_yd if s.carry_yd is not none else '—' }}</td>
-      <td>{{ s.carry_side_yd if s.carry_side_yd is not none else '—' }}</td>
-      <td>{{ s.total_yd if s.total_yd is not none else '—' }}</td>
-      <td>{{ s.spin_rate_rpm if s.spin_rate_rpm is not none else '—' }}</td>
+      <td>{{ s.carry_yd | metric("carry_yd") if s.carry_yd is not none else '—' }}</td>
+      <td>{{ s.carry_side_yd | metric("carry_side_yd") if s.carry_side_yd is not none else '—' }}</td>
+      <td>{{ s.total_yd | metric("total_yd") if s.total_yd is not none else '—' }}</td>
+      <td>{{ s.spin_rate_rpm | metric("spin_rate_rpm") if s.spin_rate_rpm is not none else '—' }}</td>
       <td class="left muted">{{ s.hidden_at }}</td>
     </tr>
     {% endfor %}

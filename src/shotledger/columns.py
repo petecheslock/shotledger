@@ -1,5 +1,7 @@
 """Column catalog for the shot list: defaults plus selectable extras."""
 
+import math
+
 # (column key, display label) — key must exist in shots rows.
 ALL_COLUMNS = [
     ("session_date", "Date"),
@@ -78,3 +80,33 @@ def _ordered(keys: list[str]) -> list[str]:
         if forced not in result:
             result.insert(0, forced)
     return result
+
+
+# Display formats mirroring the shot sidebar's METRIC_DISPLAY (base template):
+# whole yards/mph/rpm; smash to 2 dp; impact location in integer mm from face
+# centre (raw values are metres, TrackMan's own UnitPresent scales by 1e3).
+METRIC_DP = {
+    "carry_yd": 0, "total_yd": 0, "carry_side_yd": 0, "total_side_yd": 0,
+    "club_speed_mph": 0, "ball_speed_mph": 0, "spin_rate_rpm": 0,
+    "smash_factor": 2,
+    "impact_height": 0, "impact_offset": 0,
+}
+METRIC_SCALE = {"impact_height": 1000, "impact_offset": 1000}
+
+
+def format_metric(value, key):
+    """Round a shot metric for display, or return it unchanged if unformatted.
+    Used as the Jinja filter `value | metric("carry_yd")`, hence value first.
+
+    NaN arrives as a plain float from pandas records; it is shown as nothing,
+    never as "nan".
+    """
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    if key not in METRIC_DP or not isinstance(value, (int, float)):
+        return value
+    dp = METRIC_DP[key]
+    out = round(value * METRIC_SCALE.get(key, 1), dp)
+    if dp == 0:
+        out = int(out)
+    return 0 if out == 0 else out  # normalise -0 to 0
