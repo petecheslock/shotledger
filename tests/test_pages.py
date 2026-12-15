@@ -223,3 +223,34 @@ def test_dispersion_page_window_matches_the_api(loaded_client):
     row = loaded_client.get("/api/dispersion/window").json()[0]
     assert f'{row["width_yd"]}' in page and f'{row["depth_yd"]}' in page
     assert "aim window" in page.lower()
+
+
+# ---------------------------------------------------------------------------
+# report page: manage shots panel
+# ---------------------------------------------------------------------------
+
+def test_report_manage_panel_lists_shots(loaded_client):
+    resp = loaded_client.get(f"/report/{REPORT_ID}")
+    assert resp.status_code == 200
+    assert "Manage shots" in resp.text
+    assert 'id="shot-table"' in resp.text
+    assert resp.text.count('class="shot-pick"') == 40
+    assert "Hide selected" in resp.text
+
+
+def test_report_manage_panel_hidden_section(loaded_client):
+    shots = loaded_client.get("/api/shots").json()
+    ids = sorted(s["shot_id"] for s in shots)[:2]
+    loaded_client.post(f"/api/reports/{REPORT_ID}/shots/hide",
+                       json={"shot_ids": ids}, headers={"origin": "http://testserver"})
+    resp = loaded_client.get(f"/report/{REPORT_ID}")
+    assert "Hidden (2)" in resp.text
+    assert 'id="hidden-table"' in resp.text
+    assert resp.text.count('class="unhide-one"') == 2
+    # visible list shrank accordingly
+    assert resp.text.count('class="shot-pick"') == 38
+
+
+def test_report_page_empty_when_no_shots_and_no_tombstones(empty_client):
+    resp = empty_client.get("/report/nope")
+    assert resp.status_code == 404

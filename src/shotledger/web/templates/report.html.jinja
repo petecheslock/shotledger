@@ -13,6 +13,7 @@
   {% else %} · <span class="muted">not mirrored yet</span>{% endif %}
   {% if link.first_seen %} · <span class="muted">archived {{ link.first_seen }}</span>{% endif %}
 </p>
+{% if fairway %}
 <div class="panel">
   <h2>Club stats for this session</h2>
   <table>
@@ -31,8 +32,129 @@
 <div class="panel"><h2>Carry distance</h2><div id="distance-fig"></div></div>
 {% set fig_id = "fairway-fig" %}{% set clubs_id = "fairway-clubs" %}{% set zones_id = "fairway-zones" %}
 {% include "_fairway_panel.html.jinja" %}
+{% endif %}
+
+<div class="panel">
+  <h2>Manage shots</h2>
+  <p class="muted">Remove mis-hit or duplicate shots from this session: tick them and
+  hide. Hidden shots leave every stat, chart and export but stay recoverable from the
+  archived raw JSON — the lists below show exactly what is stored and what is hidden.</p>
+
+  <h3 style="font-size:.95rem;margin:.8rem 0 .4rem">Shots ({{ manage.shots | length }})</h3>
+  {% if manage.shots %}
+  <div style="overflow-x:auto;max-height:420px;overflow-y:auto">
+  <table id="shot-table">
+    <tr>
+      <th class="left"><input type="checkbox" id="sel-all" onclick="toggleAll(this)"
+           title="select every visible shot"></th>
+      <th class="left">Time</th><th class="left">Club</th><th>Carry</th><th>Side</th>
+      <th>Total</th><th>Spin</th><th>Club spd</th><th>Smash</th>
+    </tr>
+    {% for s in manage.shots %}
+    <tr>
+      <td class="left"><input type="checkbox" class="shot-pick" value="{{ s.shot_id }}"></td>
+      <td class="left muted">{{ s.shot_time or '—' }}</td>
+      <td class="left">{{ s.club }}</td>
+      <td>{{ s.carry_yd }}</td><td>{{ s.carry_side_yd }}</td><td>{{ s.total_yd }}</td>
+      <td>{{ s.spin_rate_rpm }}</td><td>{{ s.club_speed_mph }}</td><td>{{ s.smash_factor }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  <div style="margin-top:.6rem;display:flex;gap:.6rem;align-items:center">
+    <button class="primary" id="hide-btn" onclick="hideSelected()">Hide selected</button>
+    <button id="hide-all-btn" onclick="hideAll()"
+            title="Hide every shot from this report; the report row and raw JSON stay">
+      Remove all {{ manage.shots | length }} shots</button>
+    <span id="manage-status" class="muted"></span>
+  </div>
+  {% else %}
+  <p class="muted">No visible shots left in this report.</p>
+  {% endif %}
+
+  {% if manage.hidden %}
+  <h3 style="font-size:.95rem;margin:1rem 0 .4rem">Hidden ({{ manage.hidden | length }})</h3>
+  {% if manage.hidden_error %}
+  <p class="err">{{ manage.hidden_error }}</p>
+  {% endif %}
+  <div style="overflow-x:auto;max-height:300px;overflow-y:auto">
+  <table id="hidden-table">
+    <tr>
+      <th class="left"></th>
+      <th class="left">Time</th><th class="left">Club</th><th>Carry</th><th>Side</th>
+      <th>Total</th><th>Spin</th><th class="left">Hidden at</th>
+    </tr>
+    {% for s in manage.hidden %}
+    <tr style="opacity:.6">
+      <td class="left">
+        {% if manage.restorable and s.carry_yd is not none %}
+        <button class="unhide-one" data-shot="{{ s.shot_id }}"
+                onclick="unhide([this.dataset.shot])">Unhide</button>
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      <td class="left muted">{{ s.shot_time or '—' }}</td>
+      <td class="left">{{ s.club or '—' }}</td>
+      <td>{{ s.carry_yd if s.carry_yd is not none else '—' }}</td>
+      <td>{{ s.carry_side_yd if s.carry_side_yd is not none else '—' }}</td>
+      <td>{{ s.total_yd if s.total_yd is not none else '—' }}</td>
+      <td>{{ s.spin_rate_rpm if s.spin_rate_rpm is not none else '—' }}</td>
+      <td class="left muted">{{ s.hidden_at }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% if manage.restorable %}
+  <div style="margin-top:.6rem">
+    <button onclick="unhideAllHidden()">Unhide all</button>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
 {% endblock %}
 {% block plots %}
+{% if fairway %}
 <script>renderFig("distance-fig", {{ distance_fig | tojson }});</script>
 <script>renderFairway("fairway-fig", "fairway-clubs", "fairway-zones", {{ fairway | tojson }});</script>
+{% endif %}
+<script>
+  const REPORT = {{ report_id | tojson }};
+  function picked() {
+    return [...document.querySelectorAll(".shot-pick:checked")].map(c => c.value);
+  }
+  function toggleAll(box) {
+    document.querySelectorAll(".shot-pick").forEach(c => c.checked = box.checked);
+  }
+  async function postShots(path, ids, verb) {
+    const status = document.getElementById("manage-status");
+    status.textContent = verb + " …";
+    try {
+      const resp = await fetch(`/api/reports/${REPORT}/shots/${path}`, {
+        method: "POST", headers: {"content-type": "application/json"},
+        body: JSON.stringify({shot_ids: ids}),
+      });
+      const body = await resp.json();
+      if (!resp.ok) { status.innerHTML = `<span class="err">${body.detail || resp.status}</span>`; return; }
+      status.innerHTML = `<span class="ok">${verb} ${path === "hide" ? body.hidden : body.restored} shot(s)</span>`;
+      setTimeout(() => location.reload(), 600);
+    } catch (e) {
+      status.innerHTML = `<span class="err">${e}</span>`;
+    }
+  }
+  function hideSelected() {
+    const ids = picked();
+    if (!ids.length) return;
+    if (!confirm(`Hide ${ids.length} shot(s) from this session? They stay recoverable below.`)) return;
+    postShots("hide", ids, "hidden");
+  }
+  function hideAll() {
+    const ids = [...document.querySelectorAll(".shot-pick")].map(c => c.value);
+    if (!confirm(`Remove ALL ${ids.length} shots from this report? Every stat and chart drops them. They stay recoverable from the hidden list.`)) return;
+    postShots("hide", ids, "hidden");
+  }
+  function unhide(ids) { postShots("unhide", ids, "restored"); }
+  function unhideAllHidden() {
+    const ids = [...document.querySelectorAll("#hidden-table .unhide-one")].map(b => b.dataset.shot);
+    unhide(ids);
+  }
+</script>
 {% endblock %}

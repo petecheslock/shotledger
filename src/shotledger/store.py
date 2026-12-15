@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS shots (
 );
 CREATE INDEX IF NOT EXISTS idx_shots_date ON shots (session_date);
 CREATE INDEX IF NOT EXISTS idx_shots_club ON shots (club);
+-- Tombstones for shots hidden in the web app. The row leaves `shots` (so no read
+-- path can leak a hidden shot into an aggregate) and the raw JSON stays intact:
+-- a hidden shot is reconstructable, and every write path skips tombstoned ids,
+-- so re-scraping or rebuilding never resurrects it.
+CREATE TABLE IF NOT EXISTS hidden_shots (
+    report_id TEXT NOT NULL,
+    shot_id   TEXT NOT NULL,
+    hidden_at TEXT NOT NULL,
+    PRIMARY KEY (report_id, shot_id)
+);
 """
 
 # Columns dropped from the shots table (kept here so old databases migrate away
@@ -109,7 +119,19 @@ class Store:
             )
 
     def append_shots(self, rows):
-        """Idempotent append: re-adding rows with the same ids updates in place."""
+        """Idempotent append: re-adding rows with the same ids updates in place.
+
+        Tombstoned shots are skipped — a hidden shot stays hidden through
+        re-scrapes and rebuilds alike (this is the single chokepoint every
+        write path goes through).
+        """
+        if not rows:
+            return
+        with self._conn() as conn:
+            hidden = {tuple(r) for r in conn.execute(
+                "SELECT report_id, shot_id FROM hidden_shots")}
+        rows = [row for row in rows
+                if (row.get("report_id"), row.get("shot_id")) not in hidden]
         if not rows:
             return
         placeholders = ", ".join("?" * len(SHOT_COLUMNS))
@@ -129,10 +151,15 @@ class Store:
 
         The raw JSON has no share URL and no scrape timestamp, so whatever the
         database already knew about a report is carried over: rebuilding is how
-        you recover shots, and it must never cost you the link history.
+        you recover shots, and it must never cost you the link history. Hidden
+        shots stay hidden (`append_shots` skips tombstoned ids), so the count
+        written is the visible one.
         """
         total = 0
         known = self.report_metadata()
+        with self._conn() as conn:
+            hidden = {tuple(r) for r in conn.execute(
+                "SELECT report_id, shot_id FROM hidden_shots")}
         for path in sorted(Path(raw_dir).glob("*.json")):
             payload = json.loads(path.read_text())
             rows = parse_report(payload, ball_type=None, altitude=None, temperature=None)
@@ -143,11 +170,97 @@ class Store:
                 report_id, url=previous.get("url"), fetched_at=previous.get("fetched_at"),
                 session_date=session_dates[-1] if session_dates else previous.get("session_date"),
                 ball_type=previous.get("ball_type"), altitude=previous.get("altitude"),
-                temperature=previous.get("temperature"), shot_count=len(rows),
+                temperature=previous.get("temperature"),
+                shot_count=len(rows) - sum(1 for r in rows if (r["report_id"], r["shot_id"]) in hidden),
             )
             self.append_shots(rows)
-            total += len(rows)
+            total += self.visible_shot_count(report_id)
         return total
+
+    # -- hide / unhide ----------------------------------------------------
+
+    def hide_shots(self, report_id, shot_ids) -> int:
+        """Delete shots from the table and tombstone them, atomically.
+
+        Idempotent: re-hiding a hidden shot changes nothing. Ids not in this
+        report (or already hidden) are tolerated; hiding is defined by the
+        tombstone, not by a row having been present.
+        """
+        ids = sorted({str(s) for s in shot_ids if s})
+        if not ids:
+            return 0
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._conn() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO hidden_shots (report_id, shot_id, hidden_at) "
+                "VALUES (?, ?, ?)",
+                [(report_id, sid, now) for sid in ids])
+            conn.executemany(
+                "DELETE FROM shots WHERE report_id = ? AND shot_id = ?",
+                [(report_id, sid) for sid in ids])
+            self._refresh_shot_count(conn, report_id)
+        return len(ids)
+
+    def unhide_shots(self, report_id, shot_ids, data_dir) -> int:
+        """Restore hidden shots from the archived raw JSON, atomically.
+
+        The raw JSON is the source of truth: the restored rows are re-parsed
+        exactly as ingest would have written them, with the report's stored
+        ball/altitude/temperature metadata. Tombstones for the named ids are
+        removed first so the append chokepoint lets them through.
+        """
+        from .parser import parse_report
+
+        ids = sorted({str(s) for s in shot_ids if s})
+        if not ids:
+            return 0
+        from .mirror import report_payload_path
+        path = report_payload_path(Path(data_dir), report_id)
+        if path is None:
+            raise FileNotFoundError(
+                f"No archived raw JSON for report {report_id}: this shot cannot "
+                f"be restored (data/raw/{report_id}.json is missing).")
+        payload = json.loads(path.read_text())
+        meta = self.report_metadata().get(report_id, {})
+        rows = [r for r in parse_report(payload, ball_type=meta.get("ball_type"),
+                                        altitude=meta.get("altitude"),
+                                        temperature=meta.get("temperature"))
+                if r["shot_id"] in ids]
+        found = {r["shot_id"] for r in rows}
+        missing = [sid for sid in ids if sid not in found]
+        if missing:
+            raise ValueError(
+                f"Shot(s) {', '.join(missing)} not found in the raw JSON for "
+                f"report {report_id}.")
+        with self._conn() as conn:
+            conn.executemany(
+                "DELETE FROM hidden_shots WHERE report_id = ? AND shot_id = ?",
+                [(report_id, sid) for sid in ids])
+        self.append_shots(rows)
+        # separate transaction: it must run after append_shots has committed
+        with self._conn() as conn:
+            self._refresh_shot_count(conn, report_id)
+        return len(rows)
+
+    def hidden_shots(self, report_id) -> pd.DataFrame:
+        """Tombstones for one report (report_id, shot_id, hidden_at)."""
+        with self._conn() as conn:
+            return pd.read_sql_query(
+                "SELECT * FROM hidden_shots WHERE report_id = ? ORDER BY hidden_at",
+                conn, params=[report_id])
+
+    def visible_shot_count(self, report_id) -> int:
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM shots WHERE report_id = ?",
+                (report_id,)).fetchone()[0]
+
+    def _refresh_shot_count(self, conn, report_id):
+        """Keep reports.shot_count equal to the visible shots after hide/unhide."""
+        count = conn.execute("SELECT COUNT(*) FROM shots WHERE report_id = ?",
+                             (report_id,)).fetchone()[0]
+        conn.execute("UPDATE reports SET shot_count = ? WHERE report_id = ?",
+                     (count, report_id))
 
     # -- reads ----------------------------------------------------------
 
@@ -181,6 +294,14 @@ class Store:
         with self._conn() as conn:
             conn.execute("UPDATE reports SET first_seen_at = ? WHERE report_id = ?",
                          (first_seen_at, report_id))
+
+    def shot_row(self, report_id, shot_id) -> dict | None:
+        """One visible shot's full row, or None if absent/hidden."""
+        with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM shots WHERE report_id = ? AND shot_id = ?",
+                               (str(report_id), str(shot_id))).fetchone()
+        return dict(row) if row else None
 
     def load_shots(self, scope: str = "all", since: str | None = None,
                    club: str | None = None) -> pd.DataFrame:

@@ -132,3 +132,115 @@ def test_old_database_is_migrated_in_place(tmp_path):
     assert "facility" not in cols
     row = store.load_shots().iloc[0]
     assert row["carry_yd"] == 150.0  # data preserved through migration
+
+
+# ---------------------------------------------------------------------------
+# hide / unhide (tombstones)
+# ---------------------------------------------------------------------------
+
+import json
+
+
+@pytest.fixture
+def raw_dir(tmp_path, sample_report):
+    """data/raw with the real fixture, like a scraped report."""
+    d = tmp_path / "raw"
+    d.mkdir()
+    (d / f"{sample_report['Id']}.json").write_text(json.dumps(sample_report))
+    return d
+
+
+def fixture_rows(sample_report):
+    from shotledger.parser import parse_report
+    return parse_report(sample_report, ball_type="Premium", altitude=0.0, temperature=25.0)
+
+
+def seed(store, rows, rid):
+    store.upsert_report(rid, session_date="2026-12-01", ball_type="Premium",
+                        altitude=0.0, temperature=25.0, shot_count=len(rows))
+    store.append_shots(rows)
+
+
+def test_hide_removes_rows_and_tombstones(store, sample_report):
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    ids = sorted(r["shot_id"] for r in rows)[:3]
+
+    assert store.hide_shots(rid, ids) == 3
+    assert store.visible_shot_count(rid) == len(rows) - 3
+    assert set(store.hidden_shots(rid)["shot_id"]) == set(ids)
+    assert store.list_reports().iloc[0]["shot_count"] == len(rows) - 3
+    for sid in ids:
+        assert store.shot_row(rid, sid) is None
+
+
+def test_hide_is_idempotent(store, sample_report):
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    ids = sorted(r["shot_id"] for r in rows)[:2]
+    store.hide_shots(rid, ids)
+    store.hide_shots(rid, ids + ["unknown-id"])   # tolerated; tombstones are the definition
+    assert len(store.hidden_shots(rid)) == 3      # 2 real + 1 unknown
+    assert store.visible_shot_count(rid) == len(rows) - 2
+
+
+def test_append_skips_tombstoned_rows(store, sample_report):
+    """Re-scrape / re-append must never resurrect a hidden shot."""
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    ids = sorted(r["shot_id"] for r in rows)[:4]
+    store.hide_shots(rid, ids)
+    store.append_shots(rows)                      # e.g. a re-scrape
+    assert store.visible_shot_count(rid) == len(rows) - 4
+    assert len(store.hidden_shots(rid)) == 4
+
+
+def test_rebuild_from_raw_respects_tombstones(store, sample_report, raw_dir):
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    ids = sorted(r["shot_id"] for r in rows)[:2]
+    store.hide_shots(rid, ids)
+    total = store.rebuild_from_raw(raw_dir)
+    assert total == len(rows) - 2
+    assert store.visible_shot_count(rid) == len(rows) - 2
+    assert store.list_reports().iloc[0]["shot_count"] == len(rows) - 2
+
+
+def test_unhide_restores_exact_rows(store, sample_report, raw_dir):
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    ids = sorted(r["shot_id"] for r in rows)[:3]
+    original = {r["shot_id"]: r for r in rows if r["shot_id"] in ids}
+
+    store.hide_shots(rid, ids)
+    assert store.unhide_shots(rid, ids, raw_dir.parent) == 3
+    assert store.visible_shot_count(rid) == len(rows)
+    assert store.list_reports().iloc[0]["shot_count"] == len(rows)
+    assert store.hidden_shots(rid).empty
+    for sid, want in original.items():
+        got = store.shot_row(rid, sid)
+        assert got is not None
+        for key, value in want.items():
+            if got[key] == value:
+                continue
+            assert abs(float(got[key]) - float(value)) < 1e-9, (sid, key)
+
+
+def test_unhide_unknown_shot_raises(store, sample_report, raw_dir):
+    rid = sample_report["Id"]
+    seed(store, fixture_rows(sample_report), rid)
+    with pytest.raises(ValueError, match="not found"):
+        store.unhide_shots(rid, ["not-a-shot"], raw_dir.parent)
+
+
+def test_unhide_without_raw_json_raises(store, sample_report):
+    rid = sample_report["Id"]
+    seed(store, fixture_rows(sample_report), rid)
+    store.hide_shots(rid, ["a"])
+    with pytest.raises(FileNotFoundError):
+        store.unhide_shots(rid, ["a"], store.db_path.parent)  # no raw/ here

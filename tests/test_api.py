@@ -172,3 +172,134 @@ def test_explicit_archive_dir_argument_overrides_env(tmp_path, monkeypatch):
     explicit = tmp_path / "from-arg"
     assert resolve_archive_dir(explicit) == explicit
     assert archive_dir_from_env() == tmp_path / "from-env"
+
+
+# ---------------------------------------------------------------------------
+# hide / unhide endpoints
+# ---------------------------------------------------------------------------
+
+H = {"origin": "http://testserver"}
+
+
+def scraped(client):
+    assert post_scrape(client).status_code == 201
+    body = client.get("/api/shots").json()
+    return body
+
+
+def some_ids(shots, n=2):
+    return sorted(s["shot_id"] for s in shots)[:n]
+
+
+def test_hide_and_unhide_roundtrip(client):
+    shots = scraped(client)
+    ids = some_ids(shots, 2)
+
+    resp = client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": ids},
+                       headers=H)
+    assert resp.status_code == 200 and resp.json() == {"hidden": 2,
+                                                       "remaining": len(shots) - 2}
+    assert len(client.get("/api/shots").json()) == len(shots) - 2
+
+    hidden = client.get(f"/api/reports/{REPORT_ID}/shots/hidden").json()
+    assert {h["shot_id"] for h in hidden} == set(ids)
+    for h in hidden:  # full metric data, from raw, plus the timestamp
+        assert h["carry_yd"] is not None and h["club"]
+        assert h["hidden_at"]
+
+    resp = client.post(f"/api/reports/{REPORT_ID}/shots/unhide", json={"shot_ids": ids},
+                       headers=H)
+    assert resp.json() == {"restored": 2, "visible": len(shots)}
+    assert len(client.get("/api/shots").json()) == len(shots)
+    assert client.get(f"/api/reports/{REPORT_ID}/shots/hidden").json() == []
+
+
+def test_hidden_shots_have_full_rows_and_report_page_shows_them(client):
+    shots = scraped(client)
+    ids = some_ids(shots, 1)
+    client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": ids}, headers=H)
+    page = client.get(f"/report/{REPORT_ID}")
+    assert page.status_code == 200
+    assert "Hidden (1)" in page.text and "Unhide" in page.text
+    assert "Remove all" in page.text
+
+
+def test_report_page_survives_hiding_every_shot(client):
+    shots = scraped(client)
+    all_ids = [s["shot_id"] for s in shots]
+    resp = client.post(f"/api/reports/{REPORT_ID}/shots/hide",
+                       json={"shot_ids": all_ids}, headers=H)
+    assert resp.json()["remaining"] == 0
+    page = client.get(f"/report/{REPORT_ID}")  # no stats/map left, manage list still there
+    assert page.status_code == 200
+    assert f"Hidden ({len(all_ids)})" in page.text
+
+
+def test_hide_requires_selection(client):
+    scraped(client)
+    resp = client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": []},
+                       headers=H)
+    assert resp.status_code == 422  # pydantic: min_length=1
+    resp = client.post("/api/reports/no-such-report/shots/hide",
+                       json={"shot_ids": ["a"]}, headers=H)
+    assert resp.status_code == 404
+
+
+def test_hide_unknown_report_404(client):
+    assert client.post("/api/reports/nope-nope/shots/hide", json={"shot_ids": ["a"]},
+                       headers=H).status_code == 404
+
+
+def test_shot_detail_endpoint(client):
+    shots = scraped(client)
+    sid = some_ids(shots, 1)[0]
+    resp = client.get(f"/api/shots/{REPORT_ID}/{sid}")
+    assert resp.status_code == 200
+    row = resp.json()
+    assert row["shot_id"] == sid and row["club"]
+    labels = dict(row["labels"])
+    assert "Carry (yd)" in labels.values() and "Spin (rpm)" in labels.values()
+    assert "shot_id" not in labels  # header fields live outside the details list
+
+    # a hidden shot is gone from the detail endpoint too
+    client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": [sid]},
+                headers=H)
+    assert client.get(f"/api/shots/{REPORT_ID}/{sid}").status_code == 404
+
+
+def test_rebuild_endpoint_keeps_hidden_shots_hidden(client, tmp_path):
+    shots = scraped(client)
+    ids = some_ids(shots, 3)
+    client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": ids}, headers=H)
+    resp = client.post("/api/reports/rebuild", headers=H)
+    assert resp.status_code == 200
+    assert resp.json()["rebuilt"] == len(shots) - 3
+    assert len(client.get("/api/shots").json()) == len(shots) - 3
+
+
+def test_rebuild_endpoint_without_raw_dir(tmp_path):
+    app = create_app(data_dir=tmp_path, ingest_fn=lambda url, **kw: None)
+    resp = TestClient(app).post("/api/reports/rebuild", headers=H)
+    assert resp.status_code == 404
+
+
+def test_mirror_rebuild_endpoint(client, monkeypatch):
+    from shotledger import api as api_module
+    calls = []
+
+    def fake_mirror_all(data_dir, only_missing=True, get=None):
+        calls.append(only_missing)
+        return []
+
+    monkeypatch.setattr(api_module, "mirror_all", fake_mirror_all)
+    resp = client.post("/api/mirror/rebuild", headers=H)
+    assert resp.status_code == 200 and resp.json()["mirrored"] == 0
+    assert calls == [False], "the rebuild endpoint must overwrite existing pages"
+
+
+def test_cross_origin_hide_rejected(client):
+    shots = scraped(client)
+    resp = client.post(f"/api/reports/{REPORT_ID}/shots/hide",
+                       json={"shot_ids": some_ids(shots, 1)},
+                       headers={"origin": "http://evil.example"})
+    assert resp.status_code == 403

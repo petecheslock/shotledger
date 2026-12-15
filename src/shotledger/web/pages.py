@@ -254,19 +254,37 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     @app.get("/report/{report_id}", response_class=HTMLResponse)
     def report_page(request: Request, report_id: str):
         shots = store_fn().load_shots(club=None).query("report_id == @report_id")
-        if shots.empty:
+        hidden = store_fn().hidden_shots(report_id)
+        if shots.empty and hidden.empty:
             from ..api import _error_page
             return _error_page(f"No stored shots for report {report_id}.")
         stats = club_stats(shots)
         data_dir = _data_dir(request)
         mirrored = (data_dir / "mirror" / f"{report_id}.html").exists()
+        from ..mirror import report_payload_path
+        from ..api import hidden_shot_rows
+        hidden_rows, hidden_error = [], None
+        if not hidden.empty:
+            # show what was deleted: tombstones joined with the raw JSON
+            try:
+                hidden_rows = hidden_shot_rows(store_fn(), data_dir, report_id)
+            except FileNotFoundError as exc:
+                hidden_error = str(exc)
         return templates.TemplateResponse(request, "report.html.jinja", {
             "report_id": report_id,
             "shots_n": len(shots),
-            "session_date": shots["session_date"].max(),
+            "session_date": shots["session_date"].max() if not shots.empty
+                            else (hidden_rows[0].get("session_date") if hidden_rows else "—"),
             "stats": stats.to_dict(orient="records"),
-            "fairway": _fairway(request, shots),
-            "distance_fig": figures.distance_box(shots),
+            "fairway": _fairway(request, shots) if not shots.empty else None,
+            "distance_fig": figures.distance_box(shots) if not shots.empty else None,
+            "manage": {
+                "shots": shots.to_dict(orient="records"),
+                "hidden": hidden_rows,
+                "hidden_error": hidden_error,
+                # without the raw JSON there is nothing to restore from
+                "restorable": report_payload_path(data_dir, report_id) is not None,
+            },
             "link": _report_link(store_fn(), report_id, mirrored=mirrored),
             "active": "overview",
         })

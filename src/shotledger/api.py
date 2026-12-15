@@ -21,12 +21,16 @@ class ScrapeRequest(BaseModel):
     url: str = Field(min_length=1)
 
 
+class ShotSelection(BaseModel):
+    shot_ids: list[str] = Field(min_length=1)
+
+
 def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     """Build the app. `ingest_fn(url) -> IngestResult` is injectable for tests;
     defaults to the shared ingest flow against `data_dir`.
 
     SHOTLEDGER_ARCHIVE_DIR, if set, additionally archives every scraped report's
-    raw JSON to that directory. A CLI `scrape --archive-dir` overrides it there.
+    raw JSON to that directory.
     """
     data_dir = Path(data_dir)
     if ingest_fn is None:
@@ -134,6 +138,82 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
                 # with mirroring off, has nothing to link to.
                 "mirror": mirror_page_url(result.report_id) if result.mirror_path else None}
 
+    @app.get("/api/shots/{report_id}/{shot_id}")
+    def api_shot(report_id: str, shot_id: str):
+        """One stored shot's full row (the dispersion-map sidebar's payload).
+
+        `labels` is an ordered [key, display-name] list — the sidebar renders it
+        straight, so what the details view shows is decided here (and later, in
+        one place).
+        """
+        row = store().shot_row(report_id, shot_id)
+        if row is None:
+            raise HTTPException(404, f"No stored shot {shot_id} in report {report_id}.")
+        from .columns import LABELS
+        skip = {"report_id", "shot_id", "session_date", "shot_time", "club"}
+        labels = [[key, label] for key, label in LABELS.items()
+                  if key not in skip and key in row]
+        return {**jsonable([row])[0], "labels": labels}
+
+    @app.get("/api/reports/{report_id}/shots")
+    def api_report_shots(report_id: str):
+        return _records(store().load_shots(club=None).query("report_id == @report_id"))
+
+    @app.get("/api/reports/{report_id}/shots/hidden")
+    def api_hidden_shots(report_id: str):
+        """Hidden shots with their full metric data: tombstones joined with the
+        raw JSON, so you can read exactly what you deleted before deciding."""
+        try:
+            return jsonable(hidden_shot_rows(store(), data_dir, report_id))
+        except FileNotFoundError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/api/reports/{report_id}/shots/hide")
+    def api_hide_shots(report_id: str, req: ShotSelection, request: Request):
+        _check_origin(request)
+        s = store()
+        if report_id not in s.report_metadata():
+            raise HTTPException(404, f"Unknown report {report_id}.")
+        try:
+            hidden = s.hide_shots(report_id, req.shot_ids)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"hidden": hidden, "remaining": s.visible_shot_count(report_id)}
+
+    @app.post("/api/reports/{report_id}/shots/unhide")
+    def api_unhide_shots(report_id: str, req: ShotSelection, request: Request):
+        _check_origin(request)
+        s = store()
+        if report_id not in s.report_metadata():
+            raise HTTPException(404, f"Unknown report {report_id}.")
+        try:
+            restored = s.unhide_shots(report_id, req.shot_ids, data_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"restored": restored, "visible": s.visible_shot_count(report_id)}
+
+    @app.post("/api/reports/rebuild")
+    def api_rebuild(request: Request):
+        """Re-derive every shot from data/raw/*.json. Hidden shots stay hidden."""
+        _check_origin(request)
+        raw_dir = data_dir / "raw"
+        if not raw_dir.exists():
+            raise HTTPException(404, f"No raw reports found in {raw_dir}.")
+        count = store().rebuild_from_raw(raw_dir)
+        return {"rebuilt": count}
+
+    @app.post("/api/mirror/rebuild")
+    def api_mirror_rebuild(request: Request):
+        """Rewrite every mirror page, not just the missing ones."""
+        _check_origin(request)
+        try:
+            pages = mirror_all(data_dir, only_missing=False)
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc))
+        return {"mirrored": len(pages), "reports": [p.stem for p in pages]}
+
     # ------------------------------------------------------------------
     # Pages
     # ------------------------------------------------------------------
@@ -156,14 +236,16 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     @app.get("/{report_id}", response_class=HTMLResponse, include_in_schema=False)
     def mirrored_report_page(report_id: str):
         if report_payload_path(data_dir, report_id) is None:
-            return _error_page(f"No mirrored report “{report_id}”. Run "
-                               f"<code>shotledger mirror</code> to build the pages "
-                               f"from your archived JSON.", 404)
+            return _error_page(f"No mirrored report “{report_id}”. Use "
+                               f"<b>Rebuild all pages</b> on the "
+                               f"<a href='/mirrors'>Mirrors page</a> to build the "
+                               f"pages from your archived JSON.", 404)
         from .mirror import report_file
         page = report_file(data_dir / "mirror", report_id)
         if not page.exists():
             return _error_page(f"Report {report_id} is archived, but its mirror page "
-                               f"is not. Run <code>shotledger mirror</code>.", 404)
+                               f"is not. Use <b>Rebuild all pages</b> on the "
+                               f"<a href='/mirrors'>Mirrors page</a>.", 404)
         return HTMLResponse(page.read_text())
 
     return app
@@ -172,8 +254,8 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 def _refresh_link_archive(data_dir: Path):
     """Rewrite `links.csv` / `links.jsonl` after a scrape.
 
-    Cheap and offline, and it means the link history is on disk even when you
-    only ever scrape from the CLI. A failure here is reported as a header by the
+    Cheap and offline, and it means the link history is on disk after every
+    scrape. A failure here is reported as a header by the
     dashboard's own error handling, never a lost scrape.
     """
     from .archive import archive_links
@@ -189,6 +271,37 @@ def _records(df: pd.DataFrame):
 def jsonable(records):
     """Coerce numpy/timestamp values into JSON-safe types."""
     return _json.loads(pd.DataFrame(records).to_json(orient="records", date_format="iso"))
+
+
+def hidden_shot_rows(store, data_dir, report_id) -> list[dict]:
+    """Tombstones for a report, each carrying the full shot row from raw JSON.
+
+    The shared view behind the hidden-shots API and the report page's manage
+    panel, so both show exactly what a hide cost you. Raises FileNotFoundError
+    when the raw JSON is gone: the shots exist only as tombstones then.
+    """
+    from .mirror import report_payload_path
+    from .parser import parse_report
+    tombstones = store.hidden_shots(report_id)
+    if tombstones.empty:
+        return []
+    path = report_payload_path(Path(data_dir), report_id)
+    if path is None:
+        raise FileNotFoundError(
+            f"No archived raw JSON for report {report_id}; the shots are "
+            f"hidden but their data cannot be shown or restored.")
+    meta = store.report_metadata().get(report_id, {})
+    rows = parse_report(_json.loads(path.read_text()),
+                        ball_type=meta.get("ball_type"),
+                        altitude=meta.get("altitude"),
+                        temperature=meta.get("temperature"))
+    by_id = {r["shot_id"]: r for r in rows}
+    out = []
+    for t in tombstones.to_dict(orient="records"):
+        out.append({**by_id.get(t["shot_id"], {}),
+                    "report_id": report_id, "shot_id": t["shot_id"],
+                    "hidden_at": t["hidden_at"]})
+    return out
 
 
 def _check_origin(request: Request):
