@@ -102,17 +102,6 @@ def club_session_scatters(shots) -> dict:
     return figures
 
 
-def _ellipse_geometry(cx, cy, semi_x, semi_y):
-    """(x, y) point lists tracing a per-axis σ ellipse as a closed loop
-    (center + radii are caller-mapped to whichever axis order the figure
-    uses). Closed: a full 0..2π sweep."""
-    import math
-
-    t = [i * 2 * math.pi / 72 for i in range(73)]
-    return {"x": [round(cx + semi_x * math.cos(a), 2) for a in t],
-            "y": [round(cy + semi_y * math.sin(a), 2) for a in t]}
-
-
 # Sample-hole scenery for the landing map, from course-architecture data:
 # the USGA's mapping study puts the average US putting green at ~5,500 sq ft
 # (USGA Green Section Record), and mapped municipal/mid-market courses run
@@ -124,30 +113,47 @@ GREEN_FRINGE_YD = 3.0
 # A par-4 green sits ~65 yd in front of a bogey golfer's drive landing zone
 # (USGA course-rating procedure); the corridor is fairway-width, 30 yd.
 FAIRWAY_RUN_YD, FAIRWAY_WIDTH_YD = 65.0, 30.0
+# The landing map's shared view: the green plus this much margin, so the
+# green fills the canvas instead of drowning in it (a driver's full 95%
+# ellipse shown at a scale where the green reads was ~130 yd across — the
+# green became a postage stamp). Misses beyond the window still exist — the
+# window's annotation says what fraction of the selected club's shots it
+# actually holds.
+GREEN_VIEW_MARGIN_YD = 6.0
 
 
 def landing_overlay(shots, zones="68") -> dict:
-    """'Where your shots actually land', ONE map: every club's pattern on a
-    shared side×carry scale, each club a legendgroup (shots, X centre, and
-    its zones) so the panel's club chips and legend clicks toggle a club
-    whole-group. Axes frame every club whether shown or hidden — toggling
-    never re-scales the map, so patterns stay directly comparable.
+    """'Where your shots actually land': ONE sample hole, ONE club at a time.
 
-    A SAMPLE HOLE is drawn to scale so dispersion has a target to read
-    against: a flag planted at each club's own centre of pattern (that's the
-    aim point the tables recommend), the USGA-average putting surface around
-    it, and a fairway corridor running back from the green's front edge —
-    both faint, shared scenery, like the aim windows.
+    Drawing every club's sample green on one map turned into a wall of
+    overlapping ovals (and layout shapes have no visibility API, so club
+    toggles could not hide them). Instead the map holds a single green,
+    drawn to scale so dispersion has a target to read against, and the
+    panel's club chips pick which club's pattern rides on it. The y scale is
+    RELATIVE — "yd behind / past your center distance" — so every club's
+    pattern lands on the same green, and the shared window is sized to the
+    green plus a margin (framed on the longest club, the widest pattern) so
+    the green FILLS the map: switching clubs never moves a pixel, and
+    patterns stay directly comparable. A driver's 95% ellipse may spill past
+    the window — the green is the reference, ellipses can bleed; shots
+    clipped vertically are reported in a corner note.
 
-    Zone toggles reuse the overview map's pref: "68" draws each club's 1σ
-    (68%) ellipse, "95" the 2σ ellipse, "both"/"none" either side of those;
-    the hidden set stays one legend click away. The headline 95% CIRCLE is
-    not overlaid club-by-club (N purple circles over N clubs is unreadable);
-    per club it remains in the Aim-zone table and the per-session charts.
+    Per club (all in its legendgroup, one shared colour): the shots, an X
+    on the robust centre of pattern, a flag at the pin planted there (that
+    is the aim point the tables recommend), its 68%/95% σ ellipses, and its
+    aim-window box — the window ships as a faint FILL trace named
+    `"{club} window"` (traces toggle; layout shapes don't). The scenery —
+    fairway corridor, fringe ring, putting surface, target line — is fixed.
 
-    x = side (yd, − left / + right), y = carry, equal px/yd on both axes so
-    σ shapes keep their true shape.
+    Zone toggles reuse the overview map's pref: "68" draws the 1σ ellipse,
+    "95" the 2σ one, "both"/"none" either side of those; the hidden set
+    stays one legend click away.
+
+    x = side (yd, − left / + right), y = relative carry, equal px/yd on
+    both axes so σ shapes keep their true shape.
     """
+    import math
+
     from .dispersion import aim_window, aim_zone
 
     if zones not in ("68", "95", "both", "none"):
@@ -160,134 +166,156 @@ def landing_overlay(shots, zones="68") -> dict:
     zone = {r["club"]: r for r in aim_zone(shots).to_dict("records")}
     win = {r["club"]: r for r in aim_window(shots).to_dict("records")}
 
-    data, shapes, annotations = [], [], []
+    data = []
+    shot_lo, shot_hi, win_lo, win_hi = {}, {}, {}, {}
     for club, color in zip(clubs, palette):
+        # only the default (longest) club ships visible; the rest wait in
+        # their legendgroup, one chip-click away
+        vis_club = club == clubs[0]
         g = shots[shots["club"] == club]
         z, w = zone[club], win[club]
-        cx, cy = z["aim_side_robust_yd"], z["avg_carry_yd"]  # robust centre: aim here
-        # the sample hole rides with the club: a green centred under this
-        # club's own pattern, laid out as if aimed at a pin there — the green
-        # is the target surface (up), the fairway corridor runs behind it (down)
-        gcarry = cy
-        fair_lo = gcarry - (FAIRWAY_RUN_YD + GREEN_DEPTH_YD / 2)  # behind the green (toward the player)
-        fair_hi = gcarry - GREEN_DEPTH_YD / 2                     # green front edge
-        shots_trace = {
+        cx = z["aim_side_robust_yd"]  # robust centre: aim here
+        # every club rides the one green at y = 0: its shots shifted so the
+        # average carry sits on the pin, which turns y into "short / long of
+        # your center distance" and lets wedges and drivers share the map
+        shift = float(z["avg_carry_yd"])
+        xs = list(map(_num, g["carry_side_yd"]))
+        ys = [round(float(v) - shift, 2) for v in g["carry_yd"]]
+        shot_lo[club], shot_hi[club] = min(ys), max(ys)
+        win_lo[club], win_hi[club] = (round(w["carry_short_yd"] - shift, 2),
+                                      round(w["carry_long_yd"] - shift, 2))
+        data.append({  # the aim window as a faint fill: one real yard box,
+                      # not a model — and a trace, so club selection can hide it
+            "type": "scatter", "mode": "lines", "name": f"{club} window",
+            "legendgroup": club, "showlegend": False, "hoverinfo": "skip",
+            "visible": True if vis_club else "legendonly",
+            "x": [w["side_left_yd"], w["side_right_yd"], w["side_right_yd"],
+                  w["side_left_yd"], w["side_left_yd"]],
+            "y": [win_lo[club]] * 2 + [win_hi[club]] * 2 + [win_lo[club]],
+            "fill": "toself", "fillcolor": "rgba(22,160,133,0.10)",
+            "line": {"color": "rgba(22,160,133,0.5)", "width": 1.5},
+        })
+        for semi_x, semi_y, set_name, col, width, dash, vis in (
+                (z["semi_x_95"], z["semi_y_95"], "95", "#e67e22", 1.5, "dash", show95),
+                (z["semi_x_68"], z["semi_y_68"], "68", "#2980b9", 1.75, None, show68)):
+            t = [i * 2 * math.pi / 72 for i in range(73)]
+            data.append({"type": "scatter", "mode": "lines",
+                         "name": f"{club} {set_name}%", "legendgroup": club,
+                         "showlegend": True, "hoverinfo": "skip",
+                         "visible": (vis and vis_club) or "legendonly",
+                         "x": [round(cx + semi_x * math.cos(a), 2) for a in t],
+                         "y": [round(semi_y * math.sin(a), 2) for a in t],
+                         "line": {"color": col, "width": width,
+                                  **({"dash": dash} if dash else {})}})
+        data.append({  # the pin this club throws darts at
+            "type": "scatter", "mode": "markers", "name": f"{club} pin",
+            "legendgroup": club, "showlegend": False,
+            "visible": True if vis_club else "legendonly",
+            "x": [cx], "y": [0],
+            "marker": {"size": 13, "symbol": "flag", "color": "#2c3e50"},
+            "hovertemplate": "pin (your center of pattern)<extra></extra>",
+        })
+        data.append({
+            "type": "scatter", "mode": "markers", "name": f"{club} centre",
+            "legendgroup": club, "showlegend": False, "hoverinfo": "skip",
+            "visible": True if vis_club else "legendonly",
+            "x": [cx], "y": [0],
+            "marker": {"size": 15, "symbol": "x", "color": "#000"},
+        })
+        data.append({
             "type": "scatter", "mode": "markers", "name": club,
             "legendgroup": club, "showlegend": True,
-            # y lifted onto the sample green: its front edge sits at the
-            # shortest shot, so the green's depth reads as the real
-            # short-of/front-of/pinned/past-the-pin axis
-            "x": list(map(_num, g["carry_side_yd"])),
-            "y": [gcarry + (_num(r["carry_yd"]) - float(z["avg_carry_yd"]))
-                  for _, r in g.iterrows()],
-            "marker": {"size": 10, "opacity": 0.65, "color": color},
+            "visible": True if vis_club else "legendonly",
+            "x": xs, "y": ys,
+            "marker": {"size": 10, "opacity": 0.75, "color": color},
             "customdata": [[r["shot_id"], r["report_id"], club,
                             _num(r["carry_yd"]), _num(r["carry_side_yd"])]
                            for _, r in g.iterrows()],
             "hovertemplate": "%{customdata[2]}: %{customdata[3]} yd carry, "
                              "%{customdata[4]} side<extra></extra>",
-        }
-        data.append(shots_trace)
-        data.append({
-            "type": "scatter", "mode": "markers", "name": f"{club} centre",
-            "legendgroup": club, "showlegend": False, "hoverinfo": "skip",
-            "x": [cx], "y": [gcarry],
-            "marker": {"size": 15, "symbol": "x", "color": "#000"},
         })
-        data.append({  # the pin this club's sample hole is aimed at
-            "type": "scatter", "mode": "markers", "name": f"{club} pin",
-            "legendgroup": club, "showlegend": False,
-            "x": [cx], "y": [gcarry],
-            "marker": {"size": 13, "symbol": "flag", "color": "#2c3e50"},
-            "hovertemplate": "pin (your center of pattern)<extra></extra>",
-        })
-        # the aim windows are layout shapes (no visibility API), so they ride
-        # as faint shared scenery: comparable across clubs, never toggled;
-        # shifted with the pattern onto the green like everything else
-        shift = gcarry - float(z["avg_carry_yd"])
-        shapes.append({"type": "rect",
-                       "x0": w["side_left_yd"], "x1": w["side_right_yd"],
-                       "y0": w["carry_short_yd"] + shift,
-                       "y1": w["carry_long_yd"] + shift,
-                       "xref": "x", "yref": "y",
-                       "line": {"color": "rgba(22,160,133,0.55)", "width": 1.5},
-                       "fillcolor": "rgba(22,160,133,0.06)"})
-        # sample-hole scenery (shared, faint): fairway corridor behind the
-        # green, fringe ring, then the USGA-average putting surface on top
-        shapes += [
-            {"type": "rect", "x0": -FAIRWAY_WIDTH_YD / 2, "x1": FAIRWAY_WIDTH_YD / 2,
-             "y0": fair_lo, "y1": fair_hi, "xref": "x", "yref": "y",
-             "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.13)", "layer": "below"},
-            {"type": "ellipse",
-             "x0": cx - GREEN_WIDTH_YD / 2 - GREEN_FRINGE_YD,
-             "x1": cx + GREEN_WIDTH_YD / 2 + GREEN_FRINGE_YD,
-             "y0": gcarry - GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD,
-             "y1": gcarry + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD,
-             "xref": "x", "yref": "y",
-             "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.28)", "layer": "below"},
-            {"type": "ellipse",
-             "x0": cx - GREEN_WIDTH_YD / 2, "x1": cx + GREEN_WIDTH_YD / 2,
-             "y0": gcarry - GREEN_DEPTH_YD / 2, "y1": gcarry + GREEN_DEPTH_YD / 2,
-             "xref": "x", "yref": "y",
-             "line": {"color": "rgba(30,110,60,0.6)", "width": 1.5},
-             "fillcolor": "rgba(52,140,80,0.33)", "layer": "below"},
-        ]
-        annotations.append(
-            {"xref": "x", "yref": "y", "x": cx,
-             "y": gcarry + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD, "yanchor": "bottom",
-             "text": f"{club} green", "showarrow": False,
-             "font": {"size": 8, "color": "#2e7d4f"}})
-        for semi_x, semi_y, set_name, col, width, dash, vis in (
-                (z["semi_x_95"], z["semi_y_95"], "95", "#e67e22", 1.5, "dash", show95),
-                (z["semi_x_68"], z["semi_y_68"], "68", "#2980b9", 1.5, None, show68)):
-            data.append({"type": "scatter", "mode": "lines",
-                         "name": f"{club} {set_name}%", "legendgroup": club,
-                         "showlegend": True, "hoverinfo": "skip",
-                         "visible": True if vis else "legendonly",
-                         **_ellipse_geometry(cx, gcarry, semi_x, semi_y),
-                         "line": {"color": col, "width": width,
-                                  **({"dash": dash} if dash else {})}})
 
-    x_lo = min(min(z["aim_side_yd"] - z["semi_x_95"] for z in zone.values()),
-               float(shots["carry_side_yd"].min())) - 6
-    x_hi = max(max(z["aim_side_yd"] + z["semi_x_95"] for z in zone.values()),
-               float(shots["carry_side_yd"].max())) + 6
-    # y frames the sample holes: the lowest thing drawn is a green's fringe
-    # (pattern min may poke below it), the highest a green's back fringe
-    y_lo = min(min(z["avg_carry_yd"] for z in zone.values())
-               - GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD,
-               min(z["avg_carry_yd"] - z["semi_y_95"] for z in zone.values())) - 6
-    y_hi = max(max(z["avg_carry_yd"] for z in zone.values())
-               + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD,
-               max(z["avg_carry_yd"] + z["semi_y_95"] for z in zone.values())) + 6
+    # ONE fixed window for every club (selecting only shows/hides traces, so
+    # the map never re-scales) sized to the GREEN plus a small margin, not to
+    # every club's 95% extent: framed on the worst club's σ ellipse the green
+    # shrank to a postage stamp. The longest club's shots dominate the y
+    # spread, so the window covers them plus the whole green; shorter clubs
+    # sit inside it. A driver's 95% ellipse may spill past the edges — the
+    # green is the reference, the ellipses can bleed — and the window's own
+    # containment % is annotated when a club's pattern spills out.
+    pad = GREEN_VIEW_MARGIN_YD
+    long_club = clubs[0]  # the longest club: biggest relative shot spread
+    x_half = max(GREEN_WIDTH_YD / 2 + GREEN_FRINGE_YD,
+                 max(abs(win[long_club]["side_left_yd"]),
+                     abs(win[long_club]["side_right_yd"]))) + pad
+    y_top = max(shot_hi[long_club], GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD + pad)
+    x_lo, x_hi = -x_half, x_half
+    y_lo, y_hi = -max(y_top, GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD + pad), y_top
+    # a club's pattern can only exceed the window if it out-drives the
+    # longest club (shouldn't happen; a wild session might) — say so rather
+    # than silently clipping dots
+    spill_notes = []
+    for club in clubs:
+        outside = shot_hi[club] > y_hi or shot_lo[club] < y_lo
+        if outside or win_hi[club] > y_hi or win_lo[club] < y_lo:
+            inside = int(((shots["club"] == club) &
+                          shots["carry_yd"].sub(zone[club]["avg_carry_yd"])
+                          .between(y_lo, y_hi)).sum())
+            spill_notes.append(f"{club}: window shows {inside}/{len(shots[shots['club'] == club])} shots")
+    # the fairway corridor behind the green, cropped to the visible window
+    shapes = [
+        {"type": "rect", "x0": -FAIRWAY_WIDTH_YD / 2, "x1": FAIRWAY_WIDTH_YD / 2,
+         "y0": y_lo, "y1": -GREEN_DEPTH_YD / 2, "xref": "x", "yref": "y",
+         "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.13)", "layer": "below"},
+        {"type": "ellipse",
+         "x0": -GREEN_WIDTH_YD / 2 - GREEN_FRINGE_YD,
+         "x1": GREEN_WIDTH_YD / 2 + GREEN_FRINGE_YD,
+         "y0": -GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD,
+         "y1": GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD,
+         "xref": "x", "yref": "y",
+         "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.28)", "layer": "below"},
+        {"type": "ellipse",
+         "x0": -GREEN_WIDTH_YD / 2, "x1": GREEN_WIDTH_YD / 2,
+         "y0": -GREEN_DEPTH_YD / 2, "y1": GREEN_DEPTH_YD / 2,
+         "xref": "x", "yref": "y",
+         "line": {"color": "rgba(30,110,60,0.6)", "width": 1.5},
+         "fillcolor": "rgba(52,140,80,0.33)", "layer": "below"},
+        {"type": "line", "x0": 0, "x1": 0, "y0": 0, "y1": 1, "yref": "paper",
+         "line": {"color": "#333", "width": 1.5, "dash": "dot"}},
+    ]
     layout = {
         "height": 560, "margin": {"l": 55, "r": 20, "t": 50, "b": 60},
-        "title": {"text": f"All clubs — {len(shots)} shots on a sample hole, side vs "
-                          "distance (click a club to show or hide it)",
+        "title": {"text": "One sample hole, one club at a time "
+                          "(pick a club above)",
                   "font": {"size": 13}, "x": 0.5, "xanchor": "center"},
         # equal yards-per-pixel on both axes so σ shapes keep their true shape
         "xaxis": {"title": "Side (yd)  − left / + right", "range": [x_lo, x_hi],
                   "scaleanchor": "y", "scaleratio": 1, "zeroline": False},
+        # relative: each club's average carry sits at 0, on the green
         "yaxis": {"title": "yd behind / past your center distance",
                   "range": [y_lo, y_hi], "zeroline": False},
         "showlegend": True, "legend": {"orientation": "h", "yanchor": "top",
                                        "y": -0.14, "font": {"size": 11}},
         "paper_bgcolor": "#fff",
-        "shapes": [{"type": "line", "x0": 0, "x1": 0, "y0": 0, "y1": 1,
-                    "yref": "paper",
-                    "line": {"color": "#333", "width": 1.5, "dash": "dot"}}] + shapes,
+        "shapes": shapes,
         "annotations": [
-            # one ruler label telling you what the scenery is
-            {"xref": "paper", "yref": "paper", "x": 0.02, "y": 1,
-             "xanchor": "left", "yanchor": "top", "showarrow": False,
-             "text": "faint green = average putting surface (25 × 28 yd, ~5,400 sq ft) "
-                     "centred on each club's own pattern · flag = that pin",
-             "font": {"size": 9, "color": "#2e7d4f"}},
-        ] + annotations,
+            {"xref": "x", "yref": "y", "x": 0,
+             "y": GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD, "yanchor": "bottom",
+             "text": "sample green (25 × 28 yd, ~5,400 sq ft — USGA average)",
+             "showarrow": False, "font": {"size": 9, "color": "#2e7d4f"}},
+        ] + [
+            {"xref": "paper", "yref": "paper", "x": 0.99, "y": 1.0,
+             "xanchor": "right", "yanchor": "top", "showarrow": False,
+             "text": note, "font": {"size": 9, "color": "#b35c00"}}
+            for note in spill_notes
+        ],
     }
     figure = {"data": data, "layout": layout,
               "config": {"displaylogo": False, "responsive": True}}
-    return {"clubs": clubs, "figure": figure, "zones": zones}
+    # every trace already sits in relative yards on the one green; the JS
+    # single-select only toggles visibility (payload `kind: "landing"`)
+    return {"clubs": clubs, "figure": figure, "zones": zones, "kind": "landing",
+            "default": clubs[0]}
 
 
 FAIRWAY_HALF = 12.5  # sample fairway is 25 yd wide

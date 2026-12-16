@@ -140,12 +140,14 @@ def test_landing_ellipses_are_closed_loops():
         # A full loop is symmetric about its centre; a half-drawn arc (the old
         # 0..π sweep) is not.
         assert max(xs) - cx == pytest.approx(cx - min(xs), abs=0.01)
-        assert max(ys) - cy == pytest.approx(cy - min(ys), abs=0.01)
+        # y is relative: the pin (and every ellipse centre) sits at 0
+        assert cy == pytest.approx(0, abs=0.01)
 
 
 def test_landing_centres_every_shape_on_one_point():
-    """Ellipses and the X marker must agree on the pattern centre: the robust
-    one the tables report, never the raw mean."""
+    """Ellipses, the X marker and the flag must agree on the pattern centre:
+    the robust one the tables report, never the raw mean — on the shared
+    green, at relative y = 0."""
     from shotledger.figures import landing_overlay
     from shotledger.dispersion import _club_stats
 
@@ -159,38 +161,50 @@ def test_landing_centres_every_shape_on_one_point():
     centres = []
     for t in fig["data"]:
         if t["name"].endswith(("68%", "95%")):
+            assert t["y"][0] == pytest.approx(0, abs=0.01)  # centred on the pin
             centres.append((max(t["x"]) + min(t["x"])) / 2)  # closed loop
-        elif t["name"].endswith("centre"):
+        elif t["name"].endswith(("centre", "pin")):
+            assert t["y"][0] == pytest.approx(0, abs=0.01)
             centres.append(t["x"][0])
-    assert len(centres) >= 3
+    assert len(centres) >= 4
     for c in centres:
         assert c == pytest.approx(robust, abs=0.01)
 
 
+def test_landing_traces_ship_relative_to_the_shots_average_carry():
+    """y = carry − that club's avg carry, so the pattern rides the shared
+    green wherever its club's club distances are."""
+    from shotledger.figures import landing_overlay
+
+    frame = landing_test_frame()
+    fig = landing_overlay(frame)["figure"]
+    dots = next(t for t in fig["data"] if t["name"] == "7 Iron")
+    avg = float(frame["carry_yd"].mean())
+    for carry, y in zip(frame["carry_yd"], dots["y"]):
+        assert y == pytest.approx(carry - avg, abs=0.01)
+
+
 def test_landing_draws_the_aim_window_box():
+    """The window is a trace (not a layout shape) so club selection can hide
+    it; it must contain the pattern it describes."""
     from shotledger.figures import landing_overlay
 
     fig = landing_overlay(landing_test_frame())["figure"]
-    rects = [s for s in fig["layout"]["shapes"] if s.get("type") == "rect"]
-    assert rects, "expected the aim window rectangle"
     sides = [3, -3, 2, -2, 1, -1, 4, -4, 0, 0]
-    # the aim window rectangle must contain the pattern it describes (raw carry
-    # extremes) even though everything is lifted onto the sample green
-    win = [s for s in fig["layout"]["shapes"] if s.get("type") == "rect"
-           and abs(s["x0"] - min(sides)) < 0.01]
-    assert win, "expected the aim window rectangle"
-    box = win[0]
-    assert box["x0"] == pytest.approx(min(sides))
-    assert box["x1"] == pytest.approx(max(sides))
+    wins = [t for t in fig["data"] if t["name"] == "7 Iron window"]
+    assert wins, "expected the aim window rectangle"
+    box = wins[0]
+    assert box["x"][0] == pytest.approx(min(sides))
+    assert box["x"][2] == pytest.approx(max(sides))
     dots = next(t for t in fig["data"] if t["name"] == "7 Iron")
-    assert box["y0"] <= min(dots["y"]) + 0.01
-    assert box["y1"] >= max(dots["y"]) - 0.01
+    assert box["y"][0] <= min(dots["y"]) + 0.01
+    assert box["y"][2] >= max(dots["y"]) - 0.01
 
 
-def test_landing_groups_clubs_and_fixes_axes_for_toggling():
-    """One map, every club a legendgroup (shots named by club, zones
-    '<club> 68%'), axes framing ALL clubs whether shown or hidden so a
-    toggle never re-scales the comparison."""
+def test_landing_ships_every_club_hidden_but_the_default():
+    """One club at a time: the figure draws the default (longest) club and
+    every other club's traces ride along hidden, one chip-click away; the
+    axes are fixed once so selecting never re-scales the map."""
     from shotledger.figures import landing_overlay
 
     frames = [club_frame(club="Driver", sides=[2, -2, 1, -1, 0, 3, -3, 1, -1, 0],
@@ -201,53 +215,94 @@ def test_landing_groups_clubs_and_fixes_axes_for_toggling():
     result = landing_overlay(shots)
     fig = result["figure"]
     assert result["clubs"] == ["Driver", "7 Iron"]
+    assert result["default"] == "Driver"
     groups = {t["legendgroup"] for t in fig["data"]}
     assert groups == {"Driver", "7 Iron"}
     by_name = {t["name"]: t for t in fig["data"]}
     assert by_name["Driver"]["showlegend"] and by_name["7 Iron"]["showlegend"]
     assert set(by_name) >= {"Driver 68%", "7 Iron 95%"}
+    # the other club's whole group ships hidden (shots too, not just zones)
+    assert all(t.get("visible", True) == "legendonly"
+               for t in fig["data"] if t["legendgroup"] == "7 Iron")
     # 95% set ships hidden in the legend, 68% visible (zones default)
     assert all(t.get("visible", True) == "legendonly"
-               for t in fig["data"] if t["name"].endswith("95%"))
+               for t in fig["data"]
+               if t["name"].endswith("95%") and t["legendgroup"] == "Driver")
     assert all(t.get("visible", True) is True
-               for t in fig["data"] if t["name"].endswith("68%"))
+               for t in fig["data"]
+               if t["name"].endswith("68%") and t["legendgroup"] == "Driver")
     x0, x1 = fig["layout"]["xaxis"]["range"]
     y0, y1 = fig["layout"]["yaxis"]["range"]
     assert x0 <= shots["carry_side_yd"].min() and x1 >= shots["carry_side_yd"].max()
-    # the pattern is lifted onto its sample green (green centre = the club's
-    # avg carry), so the y axis must frame every green and every 95% extent
+    # the window follows the LONGEST club (the widest relative pattern) and
+    # stays fixed for every club — selecting never re-scales the map
     from shotledger.figures import GREEN_DEPTH_YD, GREEN_FRINGE_YD
     for club in ("Driver", "7 Iron"):
-        avg = float(shots[shots["club"] == club]["carry_yd"].mean())
-        assert y0 <= avg - GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD
-        assert y1 >= avg + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD
-    assert y0 < 200 < 245  # both clubs' greens framed, not just one
+        g = shots[shots["club"] == club]
+        rel = g["carry_yd"] - float(g["carry_yd"].mean())
+        assert y0 <= rel.min() and y1 >= rel.max()
+    assert y0 <= -GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD
+    assert y1 >= GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD
     # dots click through to the shot card: customdata starts shot_id, report_id
     driver = by_name["Driver"]
     assert driver["customdata"][0][0] and driver["customdata"][0][1]
 
 
-def test_landing_draws_sample_hole():
-    """Every club gets a USGA-average green centred on its own pattern, a
-    fringe ring, and a flag at the pin; the y axis frames the greens."""
+def test_landing_window_zooms_to_the_green():
+    """The window is sized to the GREEN plus a margin, not to every club's
+    worst σ extent: framed on the ellipses, a 25×28-yd green shrinks to a
+    postage stamp. The longest club's shots and the whole green stay inside;
+    ellipses may bleed past the edges."""
+    from shotledger.figures import (GREEN_DEPTH_YD, GREEN_FRINGE_YD,
+                                    GREEN_VIEW_MARGIN_YD, GREEN_WIDTH_YD,
+                                    landing_overlay)
+
+    frames = [club_frame(club="Driver", sides=[2, -2, 1, -1, 0, 3, -3, 1, -1, 0],
+                         carries=[250, 255, 245, 252, 248, 253, 247, 251, 249, 250]),
+              club_frame(club="7 Iron", sides=[3, -3, 2, -2, 1, -1, 4, -4, 0, 0],
+                         carries=[150, 155, 145, 152, 148, 151, 149, 153, 147, 150])]
+    shots = pd.concat(frames, ignore_index=True)
+    x0, x1 = landing_overlay(shots)["figure"]["layout"]["xaxis"]["range"]
+    y0, y1 = landing_overlay(shots)["figure"]["layout"]["yaxis"]["range"]
+    span_x, span_y = x1 - x0, y1 - y0
+    # the green dominates the canvas instead of drowning in it
+    assert span_x < 2 * GREEN_WIDTH_YD and span_y < 2 * GREEN_DEPTH_YD * 1.5
+    # never smaller than the green plus its fringe and the margin
+    assert span_x >= GREEN_WIDTH_YD + 2 * GREEN_FRINGE_YD + 2 * GREEN_VIEW_MARGIN_YD
+    assert span_y >= GREEN_DEPTH_YD + 2 * GREEN_FRINGE_YD + 2 * GREEN_VIEW_MARGIN_YD
+    # the longest club's shots stay fully inside the window
+    g = shots[shots["club"] == "Driver"]
+    rel = g["carry_yd"] - float(g["carry_yd"].mean())
+    assert y0 <= rel.min() and y1 >= rel.max()
+
+
+def test_landing_draws_one_sample_hole():
+    """ONE USGA-average green with a fringe ring sits at the map's centre
+    (relative y = 0), shared by every club — per-club greens were unreadable."""
     from shotledger.figures import (GREEN_DEPTH_YD, GREEN_FRINGE_YD,
                                     GREEN_WIDTH_YD, landing_overlay)
 
-    result = landing_overlay(landing_test_frame())
+    frames = [club_frame(club="Driver", carries=[250.0 + i for i in range(10)],
+                         sides=[1.0 + 0.1 * i for i in range(10)]),
+              club_frame(club="7 Iron", carries=[150.0 + i for i in range(10)],
+                         sides=[2.0 + 0.1 * i for i in range(10)])]
+    result = landing_overlay(pd.concat(frames, ignore_index=True))
     fig = result["figure"]
     ell = [s for s in fig["layout"]["shapes"] if s.get("type") == "ellipse"]
-    assert len(ell) == 2  # fringe ring + putting surface
+    assert len(ell) == 2  # fringe ring + putting surface, ONE each
     fringe, surface = ell[0], ell[1]  # surface drawn last (on top)
     assert surface["x1"] - surface["x0"] == pytest.approx(GREEN_WIDTH_YD)
     assert surface["y1"] - surface["y0"] == pytest.approx(GREEN_DEPTH_YD)
+    assert (surface["x0"] + surface["x1"]) / 2 == pytest.approx(0)
+    assert (surface["y0"] + surface["y1"]) / 2 == pytest.approx(0)
     # fringe extends the surface by the fringe width on every side
     assert fringe["x1"] - surface["x1"] == pytest.approx(GREEN_FRINGE_YD)
+    # every club's pin rides the green centre, at relative y = 0
     flags = [t for t in fig["data"]
              if (t.get("marker") or {}).get("symbol") == "flag"]
-    assert len(flags) == 1
-    # the pin sits at the club's centre of pattern, on the green centre line
-    assert flags[0]["x"][0] == pytest.approx(surface["x0"] + GREEN_WIDTH_YD / 2)
-    assert flags[0]["y"][0] == pytest.approx(surface["y0"] + GREEN_DEPTH_YD / 2)
+    assert len(flags) == 2  # one per club, but only one visible at a time
+    for f in flags:
+        assert f["y"][0] == pytest.approx(0)
 
 
 def test_landing_rejects_unknown_zones():

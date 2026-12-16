@@ -36,8 +36,8 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 - **Trends** — carry and dispersion across sessions (fills in as you add reports)
 - **Dispersion** — your **aim window** per club (the yard box you actually cover,
   bounded by your real left/right/short/long extremes), the 1σ/2σ ellipses and 95%
-  circle overlaid on the landing pattern, raw-vs-robust spread, and improvement
-  per club across sessions
+  circle overlaid on the landing pattern (pick one club at a time onto a to-scale
+  sample green), raw-vs-robust spread, and improvement per club across sessions
 - **Shots** — filterable, sortable shot table + CSV export
 - **Links** — every share URL you've scraped, when you first got it, whether it still
   opens, and what's archived locally; **Check links** re-opens them all, and the table

@@ -231,6 +231,9 @@
     // club (shots trace named by the club, zone traces "<club> 68%" /
     // "<club> 95%"). Club chips and 68/95 chips re-paint the SAME axes:
     // toggling never re-scales the map, so patterns stay comparable.
+    // payload.kind === "landing" is instead SINGLE-select: one club visible
+    // at a time on the shared sample green (multi-select there was a wall of
+    // overlapping patterns; the fairway overview map keeps toggles).
     const fig = payload.figure;
     const clubs = payload.clubs;
     const cbox = document.getElementById(clubsId);
@@ -242,13 +245,25 @@
     const z = payload.zones || "68";
     on["68"] = z === "68" || z === "both";
     on["95"] = z === "95" || z === "both";
-    // every club starts on; its shots, 68% and 95% traces share its group
-    clubs.forEach(c => on[c] = true);
+    const solo = payload.kind === "landing";
+    if (solo) {
+      // one club rides the green; default = longest club (first in `clubs`)
+      // or a stored pick that still exists in this scope
+      let start = payload.default || clubs[0];
+      try {
+        const saved = localStorage.getItem("landingClub");
+        if (saved && clubs.includes(saved)) start = saved;
+      } catch (e) { /* private mode: the default club is fine */ }
+      clubs.forEach(c => on[c] = c === start);
+    } else {
+      // every club starts on; its shots, 68% and 95% traces share its group
+      clubs.forEach(c => on[c] = true);
+    }
     function traceState(t) {
       const name = t.name || "";
       const circle = / (68|95)%$/.test(name);
       const club = circle ? name.replace(/ (68|95)%$/, "") : (t.legendgroup || name);
-      if (!clubs.includes(club)) return t;   // not a club trace
+      if (!clubs.includes(club)) return t;   // fixed scenery (not a club trace)
       // trace names end in "68%"/"95%"; the `on` map is keyed "68"/"95"
       const zoneSet = circle ? name.slice(-3, -1) : null;
       const visible = on[club] && (zoneSet === null || on[zoneSet]);
@@ -268,7 +283,10 @@
     cbox.querySelectorAll("button").forEach(b => {
       b.onclick = () => {
         const c = b.dataset.club;
-        if (c === "__all") {
+        if (solo && c !== "__all") {
+          clubs.forEach(x => on[x] = x === c);   // exactly one club visible
+          try { localStorage.setItem("landingClub", c); } catch (e) {}
+        } else if (c === "__all") {
           const allOn = clubs.every(x => on[x]);
           clubs.forEach(x => on[x] = !allOn);  // click again to clear
         } else on[c] = !on[c];

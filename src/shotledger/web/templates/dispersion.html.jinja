@@ -109,23 +109,24 @@
     <button data-zone="68">68%</button>
     <button data-zone="95">95%</button>
   </div>
-  <div class="tabrow" id="landing-clubs" title="Toggle clubs on the map; the axes never move."
+  <div class="tabrow" id="landing-clubs" title="Pick one club; its pattern rides the shared sample green."
        {% if landing.clubs | length <= 1 %}style="display:none"{% endif %}>
-    <span class="muted" style="font-size:.8rem;align-self:center">Show:</span>
+    <span class="muted" style="font-size:.8rem;align-self:center">Club:</span>
     {% for club in landing.clubs %}
-    <button data-club="{{ club }}" class="active">{{ club }}</button>
+    <button data-club="{{ club }}">{{ club }}</button>
     {% endfor %}
-    <button data-club="__all" class="active" title="toggle every club at once">All</button>
   </div>
   <div id="landing-fig"></div>
-  <p class="muted">Each club's pattern is drawn as if aimed at its own pin (flag = your center of
-  pattern — aim there), with a <b>sample hole laid underneath to scale</b>: the dark green oval is
-  an average US putting surface (~5,400 sq ft — 25 yd wide × 28 yd deep, from USGA mapping data),
-  the lighter ring is the fringe, and the pale corridor running down is a 30-yd-wide fairway
-  behind it. So a blue 68% ellipse wider than the green means most shots with that club miss the
-  putting surface side-to-side. x = side of the target line (dotted, − left / + right); the y
-  numbers are still yardage but read relative to each club's own distance — below its flag is
-  short, above is long. Click any dot for the full shot card.</p>
+  <p class="muted">One club at a time, on a <b>sample hole laid underneath to scale</b>: the dark
+  green oval is an average US putting surface (~5,400 sq ft — 25 yd wide × 28 yd deep, from USGA
+  mapping data), the lighter ring is the fringe, and the pale corridor running down is a 30-yd-wide
+  fairway behind it. Your pattern is drawn as if aimed at its own pin: the flag and X mark your
+  center of pattern (aim there), the teal box is your aim window, and the circles are your 68%/95%
+  dispersion. A 68% ellipse wider than the green means most shots with that club miss the putting
+  surface side-to-side; if a circle runs off the edge of the map, the yard numbers in the tables
+  above are still the full story. The y numbers are relative to that club's own average — below 0
+  is short, above is long — so every club lands on the same green and switching clubs never moves
+  the map. Click any dot for the full shot card.</p>
 </div>
 
 <div class="panel">
