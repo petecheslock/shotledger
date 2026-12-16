@@ -258,7 +258,10 @@ def rolling(shots: pd.DataFrame, window: int = 20) -> pd.DataFrame:
 
 
 def improvement(history: pd.DataFrame) -> pd.DataFrame:
-    """First half vs second half of each club's sessions, with verdicts."""
+    """First half vs second half of each club's sessions, with verdicts.
+
+    Ordered longest-club-first (by avg carry), like every other per-club
+    table; groupby alone would hand back alphabetical clubs."""
     if history.empty:
         return pd.DataFrame()
     rows = []
@@ -271,6 +274,7 @@ def improvement(history: pd.DataFrame) -> pd.DataFrame:
             verdict = _verdict(early["lr_sigma_robust"].mean(), late["lr_sigma_robust"].mean())
         rows.append({
             "club": club,
+            "avg_carry_yd": _r(g["avg_carry_yd"].mean()),
             "lr_sigma_early": _r(early["lr_sigma_robust"].mean()),
             "lr_sigma_late": _r(late["lr_sigma_robust"].mean()),
             "fb_sigma_early": _r(early["fb_sigma_robust"].mean()),
@@ -280,7 +284,9 @@ def improvement(history: pd.DataFrame) -> pd.DataFrame:
             "sessions": len(g),
             "lr_verdict": verdict,
         })
-    return pd.DataFrame(rows)
+    return (pd.DataFrame(rows)
+              .sort_values("avg_carry_yd", ascending=False)
+              .reset_index(drop=True))
 
 
 def _verdict(early, late) -> str:

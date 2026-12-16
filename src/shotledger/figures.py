@@ -39,7 +39,7 @@ def distance_box(shots) -> dict:
         "layout": {"height": 60 * len(clubs) + 140, "margin": {"l": 120, "r": 20, "t": 40, "b": 40},
                    "xaxis": {"title": "Carry (yd)"}, "boxmode": "overlay",
                    "legend": {"orientation": "h", "y": 1.1}, "paper_bgcolor": "#fff"},
-        "config": {"displaylogo": False},
+        "config": {"displaylogo": False, "responsive": True},
     }
 
 
@@ -68,7 +68,7 @@ def dispersion_scatter(shots) -> dict:
               "shapes": [{"type": "line", "x0": 0, "x1": 0, "y0": 0, "y1": 1,
                           "yref": "paper", "line": {"color": "#888", "dash": "dash"}}],
               "legend": {"orientation": "h", "y": 1.12}, "paper_bgcolor": "#fff"}
-    return {"data": traces, "layout": layout, "config": {"displaylogo": False}}
+    return {"data": traces, "layout": layout, "config": {"displaylogo": False, "responsive": True}}
 
 
 def club_session_scatters(shots) -> dict:
@@ -98,103 +98,196 @@ def club_session_scatters(shots) -> dict:
                               "yref": "paper", "line": {"color": "#888", "dash": "dash"}}],
                   "showlegend": False, "paper_bgcolor": "#fff"}
         figures[str(date)] = {"data": traces, "layout": layout,
-                              "config": {"displaylogo": False, "staticPlot": False}}
+                              "config": {"displaylogo": False, "staticPlot": False, "responsive": True}}
     return figures
 
 
-def dispersion_pattern(shots, club_name="") -> dict:
-    """Scatter with target line, aim point, your aim window, and the sigma shapes.
-
-    x = side (yd, − left / + right), y = carry. Two ways of reading the same
-    pattern are drawn together so they can be compared directly: the
-    **aim window** (solid green box = the rectangle your real shots cover) and
-    the **sigma ellipses** (1σ solid, 2σ dashed) plus the headline 95% circle —
-    the "lay this over the green" tool.
-    """
+def _ellipse_geometry(cx, cy, semi_x, semi_y):
+    """(x, y) point lists tracing a per-axis σ ellipse as a closed loop
+    (center + radii are caller-mapped to whichever axis order the figure
+    uses). Closed: a full 0..2π sweep."""
     import math
 
-    from .dispersion import _club_stats, aim_window, aim_zone
-    s = _club_stats(shots)
-    zone = aim_zone(shots)
-    box = aim_window(shots)
-    sides = [float(v) for v in shots["carry_side_yd"]]
-    carries = [float(v) for v in shots["carry_yd"]]
+    t = [i * 2 * math.pi / 72 for i in range(73)]
+    return {"x": [round(cx + semi_x * math.cos(a), 2) for a in t],
+            "y": [round(cy + semi_y * math.sin(a), 2) for a in t]}
 
-    # One centre for every overlay. Previously the ellipses used the raw mean and
-    # the circle used the robust mean, so the shapes disagreed about where to aim.
-    # The table and the x marker report the robust centre, so the plot does too.
-    mid_s, avg_c = s["middle_side_robust"], s["avg_carry_yd"]
-    row = zone.iloc[0]
-    win = box.iloc[0]
-    data = [{
-        "type": "scatter", "mode": "markers", "name": "shots", "showlegend": False,
-        "x": sides, "y": carries,
-        "marker": {"size": 11, "opacity": 0.6, "color": "#c0392b"},
-        "hovertemplate": "%{y:.0f} yd carry, %{x:.1f} side<extra></extra>",
-    }, {
-        "type": "scatter", "mode": "markers", "name": "middle", "showlegend": False,
-        "x": [mid_s], "y": [avg_c],
-        "marker": {"size": 20, "symbol": "x", "color": "#000"},
-        "hovertemplate": "center of pattern (aim here)<extra></extra>",
-    }]
 
-    def ellipse(semi_x, semi_y, color, width, dash=None, opacity=1.0):
-        # Full 0..2π sweep: stopping at π drew only the top half of the loop.
-        t = [i * 2 * math.pi / 72 for i in range(73)]
-        return {"type": "path",
-                "path": " ".join((("M" if i == 0 else "L")
-                                  + f"{mid_s + semi_x * math.cos(a)},{avg_c + semi_y * math.sin(a)}")
-                                 for i, a in enumerate(t)),
-                "line": {"color": color, "width": width, **({"dash": dash} if dash else {})},
-                "opacity": opacity}
+# Sample-hole scenery for the landing map, from course-architecture data:
+# the USGA's mapping study puts the average US putting green at ~5,500 sq ft
+# (USGA Green Section Record), and mapped municipal/mid-market courses run
+# ~27 yd deep × ~24 yd wide — an ellipse of those axes gives that area.
+GREEN_DEPTH_YD, GREEN_WIDTH_YD = 28.0, 25.0
+# Fringe/collar is typically 3–15 ft; the 5 yd of side rough matches the
+# sample fairway map's rough padding (SIDE_PAD_YD).
+GREEN_FRINGE_YD = 3.0
+# A par-4 green sits ~65 yd in front of a bogey golfer's drive landing zone
+# (USGA course-rating procedure); the corridor is fairway-width, 30 yd.
+FAIRWAY_RUN_YD, FAIRWAY_WIDTH_YD = 65.0, 30.0
 
-    circle_95 = {"type": "circle",
-                 "x0": mid_s - row["radius_95"], "x1": mid_s + row["radius_95"],
-                 "y0": avg_c - row["radius_95"], "y1": avg_c + row["radius_95"],
-                 "xref": "x", "yref": "y",
-                 "line": {"color": "#8e44ad", "width": 2},
-                 "fillcolor": "rgba(142,68,173,0.06)"}
 
-    window_box = {"type": "rect",
-                  "x0": win["side_left_yd"], "x1": win["side_right_yd"],
-                  "y0": win["carry_short_yd"], "y1": win["carry_long_yd"],
-                  "xref": "x", "yref": "y",
-                  "line": {"color": "#16a085", "width": 2.5},
-                  "fillcolor": "rgba(22,160,133,0.10)"}
+def landing_overlay(shots, zones="68") -> dict:
+    """'Where your shots actually land', ONE map: every club's pattern on a
+    shared side×carry scale, each club a legendgroup (shots, X centre, and
+    its zones) so the panel's club chips and legend clicks toggle a club
+    whole-group. Axes frame every club whether shown or hidden — toggling
+    never re-scales the map, so patterns stay directly comparable.
 
-    # legend entries for the overlay shapes (shapes themselves have no legend)
-    legend = {"type": "scatter", "mode": "markers", "x": [None], "y": [None],
-              "showlegend": True, "hoverinfo": "skip"}
-    for name, color, sym in (("aim window (what you hit)", "#16a085", "square-open"),
-                             ("68% zone", "#2980b9", "line-ns-open"),
-                             ("95% zone", "#e67e22", "line-ns-open"),
-                             ("95% circle", "#8e44ad", "circle-open"),
-                             ("target line", "#333", "line-ns")):
-        data.append({**legend, "name": name,
-                     "marker": {"size": 12, "color": color, "symbol": sym}})
+    A SAMPLE HOLE is drawn to scale so dispersion has a target to read
+    against: a flag planted at each club's own centre of pattern (that's the
+    aim point the tables recommend), the USGA-average putting surface around
+    it, and a fairway corridor running back from the green's front edge —
+    both faint, shared scenery, like the aim windows.
 
+    Zone toggles reuse the overview map's pref: "68" draws each club's 1σ
+    (68%) ellipse, "95" the 2σ ellipse, "both"/"none" either side of those;
+    the hidden set stays one legend click away. The headline 95% CIRCLE is
+    not overlaid club-by-club (N purple circles over N clubs is unreadable);
+    per club it remains in the Aim-zone table and the per-session charts.
+
+    x = side (yd, − left / + right), y = carry, equal px/yd on both axes so
+    σ shapes keep their true shape.
+    """
+    from .dispersion import aim_window, aim_zone
+
+    if zones not in ("68", "95", "both", "none"):
+        raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
+    show95 = zones in ("95", "both")
+    show68 = zones in ("68", "both")
+    clubs = list(shots.groupby("club")["carry_yd"].mean()
+                 .sort_values(ascending=False).index)
+    palette = _club_palette(len(clubs))
+    zone = {r["club"]: r for r in aim_zone(shots).to_dict("records")}
+    win = {r["club"]: r for r in aim_window(shots).to_dict("records")}
+
+    data, shapes, annotations = [], [], []
+    for club, color in zip(clubs, palette):
+        g = shots[shots["club"] == club]
+        z, w = zone[club], win[club]
+        cx, cy = z["aim_side_robust_yd"], z["avg_carry_yd"]  # robust centre: aim here
+        # the sample hole rides with the club: a green centred under this
+        # club's own pattern, laid out as if aimed at a pin there — the green
+        # is the target surface (up), the fairway corridor runs behind it (down)
+        gcarry = cy
+        fair_lo = gcarry - (FAIRWAY_RUN_YD + GREEN_DEPTH_YD / 2)  # behind the green (toward the player)
+        fair_hi = gcarry - GREEN_DEPTH_YD / 2                     # green front edge
+        shots_trace = {
+            "type": "scatter", "mode": "markers", "name": club,
+            "legendgroup": club, "showlegend": True,
+            # y lifted onto the sample green: its front edge sits at the
+            # shortest shot, so the green's depth reads as the real
+            # short-of/front-of/pinned/past-the-pin axis
+            "x": list(map(_num, g["carry_side_yd"])),
+            "y": [gcarry + (_num(r["carry_yd"]) - float(z["avg_carry_yd"]))
+                  for _, r in g.iterrows()],
+            "marker": {"size": 10, "opacity": 0.65, "color": color},
+            "customdata": [[r["shot_id"], r["report_id"], club,
+                            _num(r["carry_yd"]), _num(r["carry_side_yd"])]
+                           for _, r in g.iterrows()],
+            "hovertemplate": "%{customdata[2]}: %{customdata[3]} yd carry, "
+                             "%{customdata[4]} side<extra></extra>",
+        }
+        data.append(shots_trace)
+        data.append({
+            "type": "scatter", "mode": "markers", "name": f"{club} centre",
+            "legendgroup": club, "showlegend": False, "hoverinfo": "skip",
+            "x": [cx], "y": [gcarry],
+            "marker": {"size": 15, "symbol": "x", "color": "#000"},
+        })
+        data.append({  # the pin this club's sample hole is aimed at
+            "type": "scatter", "mode": "markers", "name": f"{club} pin",
+            "legendgroup": club, "showlegend": False,
+            "x": [cx], "y": [gcarry],
+            "marker": {"size": 13, "symbol": "flag", "color": "#2c3e50"},
+            "hovertemplate": "pin (your center of pattern)<extra></extra>",
+        })
+        # the aim windows are layout shapes (no visibility API), so they ride
+        # as faint shared scenery: comparable across clubs, never toggled;
+        # shifted with the pattern onto the green like everything else
+        shift = gcarry - float(z["avg_carry_yd"])
+        shapes.append({"type": "rect",
+                       "x0": w["side_left_yd"], "x1": w["side_right_yd"],
+                       "y0": w["carry_short_yd"] + shift,
+                       "y1": w["carry_long_yd"] + shift,
+                       "xref": "x", "yref": "y",
+                       "line": {"color": "rgba(22,160,133,0.55)", "width": 1.5},
+                       "fillcolor": "rgba(22,160,133,0.06)"})
+        # sample-hole scenery (shared, faint): fairway corridor behind the
+        # green, fringe ring, then the USGA-average putting surface on top
+        shapes += [
+            {"type": "rect", "x0": -FAIRWAY_WIDTH_YD / 2, "x1": FAIRWAY_WIDTH_YD / 2,
+             "y0": fair_lo, "y1": fair_hi, "xref": "x", "yref": "y",
+             "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.13)", "layer": "below"},
+            {"type": "ellipse",
+             "x0": cx - GREEN_WIDTH_YD / 2 - GREEN_FRINGE_YD,
+             "x1": cx + GREEN_WIDTH_YD / 2 + GREEN_FRINGE_YD,
+             "y0": gcarry - GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD,
+             "y1": gcarry + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD,
+             "xref": "x", "yref": "y",
+             "line": {"width": 0}, "fillcolor": "rgba(76,154,87,0.28)", "layer": "below"},
+            {"type": "ellipse",
+             "x0": cx - GREEN_WIDTH_YD / 2, "x1": cx + GREEN_WIDTH_YD / 2,
+             "y0": gcarry - GREEN_DEPTH_YD / 2, "y1": gcarry + GREEN_DEPTH_YD / 2,
+             "xref": "x", "yref": "y",
+             "line": {"color": "rgba(30,110,60,0.6)", "width": 1.5},
+             "fillcolor": "rgba(52,140,80,0.33)", "layer": "below"},
+        ]
+        annotations.append(
+            {"xref": "x", "yref": "y", "x": cx,
+             "y": gcarry + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD, "yanchor": "bottom",
+             "text": f"{club} green", "showarrow": False,
+             "font": {"size": 8, "color": "#2e7d4f"}})
+        for semi_x, semi_y, set_name, col, width, dash, vis in (
+                (z["semi_x_95"], z["semi_y_95"], "95", "#e67e22", 1.5, "dash", show95),
+                (z["semi_x_68"], z["semi_y_68"], "68", "#2980b9", 1.5, None, show68)):
+            data.append({"type": "scatter", "mode": "lines",
+                         "name": f"{club} {set_name}%", "legendgroup": club,
+                         "showlegend": True, "hoverinfo": "skip",
+                         "visible": True if vis else "legendonly",
+                         **_ellipse_geometry(cx, gcarry, semi_x, semi_y),
+                         "line": {"color": col, "width": width,
+                                  **({"dash": dash} if dash else {})}})
+
+    x_lo = min(min(z["aim_side_yd"] - z["semi_x_95"] for z in zone.values()),
+               float(shots["carry_side_yd"].min())) - 6
+    x_hi = max(max(z["aim_side_yd"] + z["semi_x_95"] for z in zone.values()),
+               float(shots["carry_side_yd"].max())) + 6
+    # y frames the sample holes: the lowest thing drawn is a green's fringe
+    # (pattern min may poke below it), the highest a green's back fringe
+    y_lo = min(min(z["avg_carry_yd"] for z in zone.values())
+               - GREEN_DEPTH_YD / 2 - GREEN_FRINGE_YD,
+               min(z["avg_carry_yd"] - z["semi_y_95"] for z in zone.values())) - 6
+    y_hi = max(max(z["avg_carry_yd"] for z in zone.values())
+               + GREEN_DEPTH_YD / 2 + GREEN_FRINGE_YD,
+               max(z["avg_carry_yd"] + z["semi_y_95"] for z in zone.values())) + 6
     layout = {
-        "height": 420, "margin": {"l": 55, "r": 15, "t": 45, "b": 70},
-        "title": {"text": (f"{club_name}: window {win['width_yd']} × {win['depth_yd']} yd"
-                           f"  ·  95% circle r={row['radius_95']} yd"),
+        "height": 560, "margin": {"l": 55, "r": 20, "t": 50, "b": 60},
+        "title": {"text": f"All clubs — {len(shots)} shots on a sample hole, side vs "
+                          "distance (click a club to show or hide it)",
                   "font": {"size": 13}, "x": 0.5, "xanchor": "center"},
-        # equal yards-per-pixel on both axes so the circle really looks round
-        "xaxis": {"title": "Side (yd)  − left / + right", "scaleanchor": "y",
-                  "scaleratio": 1},
-        "yaxis": {"title": "Carry (yd)"},
+        # equal yards-per-pixel on both axes so σ shapes keep their true shape
+        "xaxis": {"title": "Side (yd)  − left / + right", "range": [x_lo, x_hi],
+                  "scaleanchor": "y", "scaleratio": 1, "zeroline": False},
+        "yaxis": {"title": "yd behind / past your center distance",
+                  "range": [y_lo, y_hi], "zeroline": False},
         "showlegend": True, "legend": {"orientation": "h", "yanchor": "top",
-                                       "y": -0.22, "font": {"size": 11}},
+                                       "y": -0.14, "font": {"size": 11}},
         "paper_bgcolor": "#fff",
-        "shapes": [
-            window_box,
-            {"type": "line", "x0": 0, "x1": 0, "y0": 0, "y1": 1, "yref": "paper",
-             "line": {"color": "#333", "width": 1.5, "dash": "dot"}},
-            ellipse(row["semi_x_95"], row["semi_y_95"], "#e67e22", 1.5, "dash"),
-            ellipse(row["semi_x_68"], row["semi_y_68"], "#2980b9", 1.5),
-            circle_95,
-        ],
+        "shapes": [{"type": "line", "x0": 0, "x1": 0, "y0": 0, "y1": 1,
+                    "yref": "paper",
+                    "line": {"color": "#333", "width": 1.5, "dash": "dot"}}] + shapes,
+        "annotations": [
+            # one ruler label telling you what the scenery is
+            {"xref": "paper", "yref": "paper", "x": 0.02, "y": 1,
+             "xanchor": "left", "yanchor": "top", "showarrow": False,
+             "text": "faint green = average putting surface (25 × 28 yd, ~5,400 sq ft) "
+                     "centred on each club's own pattern · flag = that pin",
+             "font": {"size": 9, "color": "#2e7d4f"}},
+        ] + annotations,
     }
-    return {"data": data, "layout": layout, "config": {"displaylogo": False}}
+    figure = {"data": data, "layout": layout,
+              "config": {"displaylogo": False, "responsive": True}}
+    return {"clubs": clubs, "figure": figure, "zones": zones}
 
 
 FAIRWAY_HALF = 12.5  # sample fairway is 25 yd wide
@@ -465,7 +558,7 @@ def fairway_dispersion(shots, zones="68") -> dict:
                         "font": {"size": 11}}
     layout["annotations"] = layout["annotations"] + gap_annotations
     figure = {"data": data + circles, "layout": layout,
-              "config": {"displaylogo": False}}
+              "config": {"displaylogo": False, "responsive": True}}
     return {"clubs": clubs, "figure": figure, "zones": zones}
 
 
@@ -485,7 +578,7 @@ def rolling_spread(rolling_df) -> dict:
               "xaxis": {"title": "Shots (chronological)"},
               "yaxis": {"title": "Rolling spread (% of carry)"},
               "legend": {"orientation": "h", "y": 1.15}, "paper_bgcolor": "#fff"}
-    return {"data": traces, "layout": layout, "config": {"displaylogo": False}}
+    return {"data": traces, "layout": layout, "config": {"displaylogo": False, "responsive": True}}
 
 
 def trend_lines(history, value: str = "avg_carry", ylabel: str = "yd") -> dict:
@@ -506,4 +599,4 @@ def trend_lines(history, value: str = "avg_carry", ylabel: str = "yd") -> dict:
     if zero_line:
         layout["shapes"] = [{"type": "line", "x0": 0, "x1": 1, "xref": "paper",
                              "y0": 0, "y1": 0, "line": {"color": "#888", "dash": "dash"}}]
-    return {"data": traces, "layout": layout, "config": {"displaylogo": False}}
+    return {"data": traces, "layout": layout, "config": {"displaylogo": False, "responsive": True}}

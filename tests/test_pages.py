@@ -203,12 +203,19 @@ def test_overview_shows_fairway_club_toggles(loaded_client):
 
 def test_fairway_call_runs_after_function_definition(loaded_client):
     """Regression: the call once rendered in the content block, before base's
-    renderFairway definition, throwing ReferenceError and leaving the panel empty."""
+    renderer definition, throwing ReferenceError and leaving the panel empty."""
     for path in ("/", f"/report/{REPORT_ID}"):
         text = loaded_client.get(path).text
         call = text.find('renderFairway("fairway-fig"')
-        definition = text.index("function renderFairway(")
+        definition = text.index("function renderClubToggles(")
         assert 0 <= definition < call, f"{path}: renderFairway called before defined"
+
+
+def test_dispersion_landing_call_runs_after_function_definition(loaded_client):
+    text = loaded_client.get("/dispersion").text
+    call = text.find('renderClubToggles("landing-fig"')
+    definition = text.index("function renderClubToggles(")
+    assert 0 <= definition < call, "/dispersion: landing map called before defined"
 
 
 def test_report_page_shows_fairway_club_toggles(loaded_client):

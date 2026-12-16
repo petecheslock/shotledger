@@ -226,16 +226,20 @@
   function renderFig(id, fig) {
     Plotly.newPlot(id, fig.data, fig.layout, fig.config || {displaylogo: false});
   }
-  function renderFairway(divId, clubsId, zonesId, fairway) {
-    const fig = fairway.figure;
-    const clubs = fairway.clubs;
+  function renderClubToggles(divId, clubsId, zonesId, payload) {
+    // payload: {figure, clubs, zones} — one map whose traces are grouped per
+    // club (shots trace named by the club, zone traces "<club> 68%" /
+    // "<club> 95%"). Club chips and 68/95 chips re-paint the SAME axes:
+    // toggling never re-scales the map, so patterns stay comparable.
+    const fig = payload.figure;
+    const clubs = payload.clubs;
     const cbox = document.getElementById(clubsId);
     const zbox = document.getElementById(zonesId);
     // server preference decides which circle sets start visible ("68" by
     // default: the map was busy with both); both sets always exist in the
     // figure, waiting in the legend
     const on = { "68": true, "95": false };
-    const z = fairway.zones || "68";
+    const z = payload.zones || "68";
     on["68"] = z === "68" || z === "both";
     on["95"] = z === "95" || z === "both";
     // every club starts on; its shots, 68% and 95% traces share its group
@@ -295,13 +299,14 @@
     syncClubButtons();
     paint();
     // click a shot dot → detail sidebar (customdata: shot_id, report_id, club,
-    // session_date, carry, side); circles carry no customdata and are ignored
+    // session_date, carry, side); circles and centres carry no customdata
     document.getElementById(divId).on("plotly_click", ev => {
       const p = ev.points && ev.points[0];
       if (!p || !p.customdata) return;
       openShotPanel(p.customdata[0], p.customdata[1]);
     });
   }
+  const renderFairway = renderClubToggles;   // overview/report dispersion map
 </script>
 {% block plots %}{% endblock %}
 </body>

@@ -104,16 +104,28 @@
 
 <div class="panel">
   <h2>Where your shots actually land</h2>
-  <p class="muted">Dotted vertical line (x=0) = the target/aim line. <b>Green box = your aim
-  window</b> (the rectangle your real shots cover, from the table above). Blue ellipse = 1σ
-  (68% of shots), orange dashed = 2σ ellipse (95%), purple circle = the headline 95%
-  circle from the table (radius = your wider axis, so it never understates risk).
-  X marks your center of pattern — aim there. Where the green box sticks out past the
-  orange ellipse, a single outlier is defining your window; where the ellipse is bigger,
-  you simply haven't hit enough shots yet.</p>
-  <div class="grid">
-    {% for club in club_names %}<div id="disp-{{ loop.index }}"></div>{% endfor %}
+  <div class="tabrow" id="landing-zones" title="Toggle the dispersion circles; the club buttons (or a legend click) toggle one club.">
+    <span class="muted" style="font-size:.8rem;align-self:center">Circles:</span>
+    <button data-zone="68">68%</button>
+    <button data-zone="95">95%</button>
   </div>
+  <div class="tabrow" id="landing-clubs" title="Toggle clubs on the map; the axes never move."
+       {% if landing.clubs | length <= 1 %}style="display:none"{% endif %}>
+    <span class="muted" style="font-size:.8rem;align-self:center">Show:</span>
+    {% for club in landing.clubs %}
+    <button data-club="{{ club }}" class="active">{{ club }}</button>
+    {% endfor %}
+    <button data-club="__all" class="active" title="toggle every club at once">All</button>
+  </div>
+  <div id="landing-fig"></div>
+  <p class="muted">Each club's pattern is drawn as if aimed at its own pin (flag = your center of
+  pattern — aim there), with a <b>sample hole laid underneath to scale</b>: the dark green oval is
+  an average US putting surface (~5,400 sq ft — 25 yd wide × 28 yd deep, from USGA mapping data),
+  the lighter ring is the fringe, and the pale corridor running down is a 30-yd-wide fairway
+  behind it. So a blue 68% ellipse wider than the green means most shots with that club miss the
+  putting surface side-to-side. x = side of the target line (dotted, − left / + right); the y
+  numbers are still yardage but read relative to each club's own distance — below its flag is
+  short, above is long. Click any dot for the full shot card.</p>
 </div>
 
 <div class="panel">
@@ -153,9 +165,7 @@
 {% endblock %}
 {% block plots %}
 <script>
-  const clubFigs = {{ figures_by_club | tojson }};
-  let i = 1;
-  for (const club in clubFigs) { renderFig("disp-" + i, clubFigs[club]); i++; }
+  renderClubToggles("landing-fig", "landing-clubs", "landing-zones", {{ landing | tojson }});
   {% if rolling_fig %}renderFig("rolling-fig", {{ rolling_fig | tojson }});{% endif %}
   {% if lr_fig %}
   renderFig("lr-fig", {{ lr_fig | tojson }});

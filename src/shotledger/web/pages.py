@@ -227,9 +227,9 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         stats = dispersion_stats(shots)
         hist = dispersion_history(shots)
         roll = rolling(shots, window=20)
-        club_names = list(stats["club"])
-        figures_by_club = {club: figures.dispersion_pattern(shots[shots["club"] == club], club)
-                           for club in club_names}
+        zones = _prefs(request).get("dispersion_zones")
+        landing = figures.landing_overlay(
+            shots, zones=zones if zones in _ZONE_CHOICES else "68")
         lr_fig = figures.trend_lines(hist, "lr_sigma_robust", "L/R σ (yd)") if hist["session_date"].nunique() > 1 else None
         fb_fig = figures.trend_lines(hist, "fb_sigma_robust", "F/B σ (yd)") if hist["session_date"].nunique() > 1 else None
         bias_fig = figures.trend_lines(hist, "bias_abs", "Bias (yd)") if hist["session_date"].nunique() > 1 else None
@@ -237,8 +237,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "stats": stats.to_dict(orient="records"),
             "aim": aim_zone(shots).to_dict(orient="records"),
             "window": aim_window(shots).to_dict(orient="records"),
-            "club_names": club_names,
-            "figures_by_club": figures_by_club,
+            "landing": landing,
             "lr_fig": lr_fig, "fb_fig": fb_fig, "bias_fig": bias_fig,
             "rolling_fig": figures.rolling_spread(roll),
             "summary": improvement(hist).to_dict(orient="records"),
