@@ -87,7 +87,7 @@ def shots_traces(fig):
     return [t for t in fig["data"] if t.get("mode") == "markers" and not t["name"].endswith(("%",))]
 
 
-def test_clubs_list_sorted_by_avg_carry_desc():
+def test_clubs_list_longest_first():
     result = figures.fairway_dispersion(two_club_shots())
     assert result["clubs"] == ["7 Iron", "50 Wedge"]
     assert isinstance(result["figure"], dict)

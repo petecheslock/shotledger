@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .archive import STATUS_ALIVE
+from .clubs import sort_clubs
 from .parser import parse_report
 from .scraper import fetch_report, ReportFetchError
 from .store import Store
@@ -90,7 +91,7 @@ def ingest(share_url: str, data_dir: Path, api_url: str | None = None,
     mirror_path = _mirror(data_dir, ref.report_id, payload) if mirror else None
     return IngestResult(
         report_id=ref.report_id, shot_count=len(shots), session_date=session_date,
-        clubs=sorted({s["club"] for s in shots}), url=live_url,
+        clubs=sort_clubs({s["club"] for s in shots}), url=live_url,
         mirror_path=mirror_path)
 
 

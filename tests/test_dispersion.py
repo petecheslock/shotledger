@@ -74,9 +74,9 @@ def test_history_one_row_per_club_session_with_robust_and_pct():
     assert early["lr_sigma"] < late["lr_sigma"]  # got worse in this synthetic data
 
 
-def test_improvement_summary_sorted_longest_club_first():
-    """'Am I improving?' must list clubs like every other table (longest
-    first), not alphabetically: Driver before 7 Iron before Wedge."""
+def test_improvement_summary_sorted_longest_first():
+    """'Am I improving?' must list clubs longest-first like every other
+    table: Driver before 7 Iron before Wedge, whatever the yardages say."""
     sides = [2, -2, 1, -1, 0, 0, 3, -3, 1, -1]
     frames = []
     for club, carry, dates in [("Wedge", 100.0, ["2026-11-01", "2026-12-01"]),
@@ -86,6 +86,17 @@ def test_improvement_summary_sorted_longest_club_first():
                               dates=[d] * 10) for d in dates]
     summary = improvement(dispersion_history(pd.concat(frames)))
     assert list(summary["club"]) == ["Driver", "7 Iron", "Wedge"]
+
+
+def test_dispersion_stats_sorted_longest_first():
+    frames = [club_frame(club=c, carries=[y] * 10,
+                         sides=[2, -2, 1, -1, 0, 0, 3, -3, 1, -1])
+              for c, y in [("Driver", 250.0), ("50 Wedge", 100.0),
+                           ("9 Iron", 130.0), ("4 Iron", 180.0),
+                           ("Putter", 20.0)]]
+    stats = dispersion_stats(pd.concat(frames, ignore_index=True))
+    assert list(stats["club"]) == ["Driver", "4 Iron", "9 Iron", "50 Wedge",
+                                   "Putter"]
 
 
 def test_improvement_summary_empty_history():

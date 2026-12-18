@@ -62,7 +62,8 @@ def test_club_stats_avg_side_ignores_a_shank():
     assert pw["avg_side"] == pytest.approx(-19.7)  # trimmed mean of [-60,-3,4]
 
 
-def test_club_stats_sorted_by_avg_carry_desc():
+def test_club_stats_sorted_longest_first():
+    # driver-end first, whatever the yardages say
     stats = club_stats(frames())
     assert list(stats["club"]) == ["7 Iron", "PW"]
 
@@ -77,3 +78,13 @@ def test_club_history_one_row_per_club_per_session():
     pw = hist[(hist["club"] == "PW")].sort_values("session_date")
     assert list(pw["avg_carry"]) == [112.5, 112.5]
     assert list(pw["shots"]) == [2, 2]
+
+
+def test_club_history_longest_first_chronological_within_club():
+    df = frames()
+    older = df.copy()
+    older["session_date"] = "2026-11-01"
+    hist = club_history(pd.concat([df, older]))
+    assert list(hist["club"]) == ["7 Iron", "7 Iron", "PW", "PW"]
+    seven = hist[hist["club"] == "7 Iron"]["session_date"].tolist()
+    assert seven == sorted(seven)

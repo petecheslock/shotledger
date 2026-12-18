@@ -78,7 +78,7 @@ def test_empty_input_returns_empty_frame():
     assert aim_window(pd.DataFrame()).empty
 
 
-def test_one_row_per_club_sorted_longest_club_first():
+def test_one_row_per_club_sorted_longest_first():
     df = pd.DataFrame({
         "club": ["7 Iron"] * 3 + ["Driver"] * 3,
         "carry_yd": [150, 155, 160, 230, 240, 250],

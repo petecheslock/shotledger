@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 
+from .clubs import club_sort_key, sort_values
+
 
 def club_stats(shots: pd.DataFrame) -> pd.DataFrame:
     """One row per club: distance distribution and left/right dispersion."""
@@ -25,7 +27,14 @@ def club_stats(shots: pd.DataFrame) -> pd.DataFrame:
     stats["middle_60"] = grouped["carry_yd"].apply(lambda s: _trimmed_mean(s, 0.2))
     # trimmed mean: a lone shank shouldn't skew the left/right bias estimate
     stats["avg_side"] = grouped["carry_side_yd"].apply(lambda s: _trimmed_mean(s, 0.2))
-    stats = stats.reset_index().sort_values("avg", ascending=False)
+    # one canonical order everywhere: driver → woods → hybrids → irons →
+    # wedges → putter (clubs.py), not alphabetical and not distance-sorted —
+    # distance order scatters a 4 Iron wherever its yardage happened to land
+    # relative to its neighbours, and clubs swap rows between sessions
+    stats = stats.reset_index()
+    stats["__bag"] = stats["club"].map(club_sort_key)
+    stats = (stats.sort_values("__bag", kind="stable")
+                  .drop(columns="__bag").reset_index(drop=True))
     numeric = ["longest", "avg", "middle", "middle_60", "shortest", "avg_side", "side_stdev"]
     stats[numeric] = stats[numeric].round(1)
     return stats
@@ -54,4 +63,6 @@ def club_history(shots: pd.DataFrame) -> pd.DataFrame:
     ).reset_index()
     for col in ("avg_carry", "avg_side", "side_stdev"):
         hist[col] = hist[col].round(1)
-    return hist.sort_values(["club", "session_date"])
+    # club groups in canonical order; chronological sessions inside each
+    hist = hist.sort_values("session_date", kind="stable")
+    return sort_values(hist).reset_index(drop=True)

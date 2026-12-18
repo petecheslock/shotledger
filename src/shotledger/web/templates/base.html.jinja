@@ -247,8 +247,9 @@
     on["95"] = z === "95" || z === "both";
     const solo = payload.kind === "landing";
     if (solo) {
-      // one club rides the green; default = longest club (first in `clubs`)
-      // or a stored pick that still exists in this scope
+      // one club rides the green; default = `payload.default` (the longest
+      // club, widest pattern; `clubs` itself is longest-first) or a stored
+      // pick that still exists in this scope
       let start = payload.default || clubs[0];
       try {
         const saved = localStorage.getItem("landingClub");

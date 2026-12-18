@@ -73,3 +73,20 @@ def test_parse_report_survives_shot_without_measurement(sample_report):
     del report["StrokeGroups"][0]["Strokes"][1]["Measurement"]
     shots = parse_report(report, ball_type=None, altitude=None, temperature=None)
     assert len(shots) == 39
+
+
+def _with_club_speed(sample_report, value):
+    """Fixture copy with the first shot's ClubSpeed replaced by `value`."""
+    report = copy.deepcopy(sample_report)
+    report["StrokeGroups"][0]["Strokes"][0]["Measurement"]["ClubSpeed"] = value
+    return parse_report(report, ball_type=None, altitude=None, temperature=None)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), "nan", "NaN", "", "  ", "n/a"])
+def test_parse_report_nulls_unusable_club_speed(sample_report, bad):
+    """A NaN/empty club speed must become None, never a value or a dropped shot."""
+    shots = _with_club_speed(sample_report, bad)
+    assert len(shots) == 40  # the shot is kept; only its speed is dropped
+    assert shots[0]["club_speed_mph"] is None
+    # other shots keep their speeds
+    assert all(s["club_speed_mph"] is not None for s in shots[1:])

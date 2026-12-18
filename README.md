@@ -58,6 +58,14 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 The app is **API-first**: the web app (and its JSON API under `/api/`) is the whole
 interface — `shotledger` itself only starts it. `GET /api/docs` documents everything.
 
+### Club order
+
+Every list of clubs — the stats table, chart lanes, legends, map toggles and the
+shots filter dropdown — runs longest club first: driver, woods (3W → 7W),
+hybrids, irons (3-iron → 9-iron), wedges from the lowest loft up (PW → 60°),
+putter, and anything unrecognizable last. Order comes from the club name
+itself, so a mis-hit session can never shuffle a 4 Iron out of place.
+
 ### Hiding bad shots
 
 Every session page (`/report/<id>`) has a **Manage shots** panel: tick shots and

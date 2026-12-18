@@ -22,10 +22,29 @@ Execution order with reasoning at the bottom.
 
 ## Tech debt
 
-- [ ] **1. Global club ordering: wedges (highest loft) → irons → hybrids → woods → driver**
-  Every place clubs are listed should use one canonical bag order: highest-loft
-  wedge first (60°, 56°, 50°, …), then irons (PW, 9, 8, …), then hybrids, then
-  woods, driver last. Currently there is no shared ordering — three different
+- [x] **1. Global club ordering: wedges (highest loft) → irons → hybrids → woods → driver**
+  > 2026-12-18: **DONE.** `clubs.py` adds `club_sort_key` / `sort_clubs` /
+  > `sort_values` — **longest club first**, the display the owner asked for:
+  > driver → woods (3W → 7W) → hybrids → irons (3 → 9) → wedges low-to-high
+  > loft (PW, 50°, GW, SW, 56°, 60°; `Degrees` spellings and PW/GW/AW/SW/LW
+  > aliases included) → putter → unknown alphabetically, `Unknown` sentinel
+  > last; name ties broken alphabetically, stable. Routed through:
+  > `stats.club_stats` + `club_history` (the Club Stats table bug),
+  > `dispersion.dispersion_stats` / `aim_zone` / `aim_window` /
+  > `dispersion_history` / `improvement`, `figures`
+  > (distance box lanes, dispersion scatter, landing overlay + fairway club
+  > lists/palettes via `_clubs_in_longest_order`, trend/rolling legends),
+  > `pages.py` Trends + Shots dropdowns, `ingest` result `clubs`.
+  > `_gap_bands` still pairs adjacent clubs by carry (bands are yardage
+  > intervals), matching the pre-existing behavior. `charts.py` no longer
+  > exists (CLI is serve-only). Landing map keeps defaulting to the longest
+  > club (`payload.default`) — its window is framed on that pattern. Tests:
+  > new `test_clubs.py`; order assertions flipped in `test_stats.py`,
+  > `test_dispersion.py`, `test_aim_window.py`, `test_fairway.py`.
+  > Historical detail kept below for context; line numbers are pre-change.
+
+  one canonical ordering (implemented longest-first: driver → … → wedges —
+  see note). Currently there is no shared ordering — three different
   conventions are in play:
   - Sorted by avg carry descending: `stats.py:28` (club_stats),
     `dispersion.py:133,170,215` (dispersion_stats, aim_zone, aim_window),

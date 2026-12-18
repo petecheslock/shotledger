@@ -10,6 +10,7 @@ from fastapi.templating import Jinja2Templates
 
 from .. import figures
 from ..archive import archive_links, build_records
+from ..clubs import sort_clubs
 from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS,
                        format_metric, resolve_columns)
 from ..mirror import mirrored_report_ids
@@ -138,7 +139,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     def trends(request: Request):
         shots = load_shots_fn(request)
         history = club_history(shots)
-        clubs = sorted(shots["club"].unique()) if not shots.empty else []
+        clubs = sort_clubs(shots["club"].unique()) if not shots.empty else []
         carry_fig = figures.trend_lines(history, "avg_carry", "Avg carry (yd)") if not history.empty else None
         bias_fig = figures.trend_lines(history, "avg_side", "Avg side (yd)") if not history.empty else None
         spread_fig = figures.trend_lines(history, "side_stdev", "Side stdev (yd)") if not history.empty else None
@@ -151,7 +152,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     @app.get("/shots", response_class=HTMLResponse)
     def shots_page(request: Request):
         df = load_shots_fn(request)
-        clubs = sorted(store_fn().load_shots()["club"].unique())
+        clubs = sort_clubs(store_fn().load_shots()["club"].unique())
         columns = resolve_columns(_cols_param(request), _prefs(request).get("shot_columns"))
         return templates.TemplateResponse(request, "shots.html.jinja", {
             "shots": _display_shots(df, columns),

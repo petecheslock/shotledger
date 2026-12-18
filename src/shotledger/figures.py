@@ -1,5 +1,13 @@
 """Plotly figure builders for the web dashboard (plain JSON-able dicts)."""
 
+from .clubs import sort_clubs
+
+
+def _clubs_in_longest_order(shots):
+    """The clubs present in `shots`, longest club first — the lane, trace,
+    tab and palette order shared by every figure below."""
+    return sort_clubs(list(shots["club"].unique()))
+
 
 def _scatter(x, y, **style):
     point = {
@@ -21,19 +29,22 @@ def _num(v):
 
 def distance_box(shots) -> dict:
     """Horizontal box plot of carry per club with the raw shots overlaid."""
-    clubs = list(shots.groupby("club")["carry_yd"].mean()
-                 .sort_values(ascending=False).index)
-    traces = [{
-        "type": "box", "name": club, "x": list(map(_num, shots.loc[shots["club"] == club, "carry_yd"])),
-        "y0": club, "legendgroup": club, "marker": {"color": "#7fb2d9"},
-        "fillcolor": "#cfe3f7", "boxpoints": False, "hovertemplate": "%{x:.1f} yd<extra>" + club,
-    } for club in clubs]
-    traces += [{
-        "type": "scatter", "mode": "markers", "x": list(map(_num, g["carry_yd"])),
-        "y": [club] * len(g), "name": club, "legendgroup": club, "showlegend": False,
-        "marker": {"size": 7, "color": "#1f6fb2", "opacity": 0.8},
-        "hovertemplate": "%{x:.1f} yd<extra>",
-    } for club, g in shots.groupby("club")]
+    clubs = _clubs_in_longest_order(shots)
+    traces = []
+    for club in clubs:  # lanes, dots and legend entries follow one order
+        g = shots[shots["club"] == club]
+        traces.append({
+            "type": "box", "name": club, "x": list(map(_num, g["carry_yd"])),
+            "y0": club, "legendgroup": club, "marker": {"color": "#7fb2d9"},
+            "fillcolor": "#cfe3f7", "boxpoints": False,
+            "hovertemplate": "%{x:.1f} yd<extra>" + club,
+        })
+        traces.append({
+            "type": "scatter", "mode": "markers", "x": list(map(_num, g["carry_yd"])),
+            "y": [club] * len(g), "name": club, "legendgroup": club, "showlegend": False,
+            "marker": {"size": 7, "color": "#1f6fb2", "opacity": 0.8},
+            "hovertemplate": "%{x:.1f} yd<extra>",
+        })
     return {
         "data": traces,
         "layout": {"height": 60 * len(clubs) + 140, "margin": {"l": 120, "r": 20, "t": 40, "b": 40},
@@ -46,7 +57,8 @@ def distance_box(shots) -> dict:
 def dispersion_scatter(shots) -> dict:
     """Landing scatter, one toggleable trace per club; x = side, y = carry."""
     traces = []
-    for club, g in shots.groupby("club"):
+    for club in _clubs_in_longest_order(shots):  # legend follows club order
+        g = shots[shots["club"] == club]
         mean_x = float(g["carry_side_yd"].mean())
         mean_y = float(g["carry_yd"].mean())
         traces.append({
@@ -160,8 +172,7 @@ def landing_overlay(shots, zones="68") -> dict:
         raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
     show95 = zones in ("95", "both")
     show68 = zones in ("68", "both")
-    clubs = list(shots.groupby("club")["carry_yd"].mean()
-                 .sort_values(ascending=False).index)
+    clubs = _clubs_in_longest_order(shots)
     palette = _club_palette(len(clubs))
     zone = {r["club"]: r for r in aim_zone(shots).to_dict("records")}
     win = {r["club"]: r for r in aim_window(shots).to_dict("records")}
@@ -171,7 +182,7 @@ def landing_overlay(shots, zones="68") -> dict:
     for club, color in zip(clubs, palette):
         # only the default (longest) club ships visible; the rest wait in
         # their legendgroup, one chip-click away
-        vis_club = club == clubs[0]
+        vis_club = club == max(clubs, key=lambda c: zone[c]["avg_carry_yd"])
         g = shots[shots["club"] == club]
         z, w = zone[club], win[club]
         cx = z["aim_side_robust_yd"]  # robust centre: aim here
@@ -244,7 +255,7 @@ def landing_overlay(shots, zones="68") -> dict:
     # green is the reference, the ellipses can bleed — and the window's own
     # containment % is annotated when a club's pattern spills out.
     pad = GREEN_VIEW_MARGIN_YD
-    long_club = clubs[0]  # the longest club: biggest relative shot spread
+    long_club = max(clubs, key=lambda c: zone[c]["avg_carry_yd"])  # widest pattern
     x_half = max(GREEN_WIDTH_YD / 2 + GREEN_FRINGE_YD,
                  max(abs(win[long_club]["side_left_yd"]),
                      abs(win[long_club]["side_right_yd"]))) + pad
@@ -315,7 +326,7 @@ def landing_overlay(shots, zones="68") -> dict:
     # every trace already sits in relative yards on the one green; the JS
     # single-select only toggles visibility (payload `kind: "landing"`)
     return {"clubs": clubs, "figure": figure, "zones": zones, "kind": "landing",
-            "default": clubs[0]}
+            "default": long_club}
 
 
 FAIRWAY_HALF = 12.5  # sample fairway is 25 yd wide
@@ -492,7 +503,9 @@ def _club_scatter(g, color):
 
 def _gap_bands(zone):
     """(band, label) for each consecutive club pair whose 95% circles don't
-    overlap; the label notes when the 68% circles do overlap."""
+    overlap; the label notes when the 68% circles do overlap. Pairs follow
+    the sorted aim zone — one order for every club listing — so adjacent
+    clubs in the bag share a potential gap band."""
     bands = []
     z = zone.sort_values("avg_carry_yd", ascending=False)
     for a, b in zip(z.to_dict("records"), z.to_dict("records")[1:]):
@@ -534,8 +547,7 @@ def fairway_dispersion(shots, zones="68") -> dict:
         raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
     show95 = zones in ("95", "both")
     show68 = zones in ("68", "both")
-    clubs = list(shots.groupby("club")["carry_yd"].mean()
-                 .sort_values(ascending=False).index)
+    clubs = _clubs_in_longest_order(shots)
     palette = _club_palette(len(clubs))
     zone = aim_zone(shots)
 
@@ -593,7 +605,8 @@ def fairway_dispersion(shots, zones="68") -> dict:
 def rolling_spread(rolling_df) -> dict:
     """One line per club: rolling spread as % of carry — the 'am I improving' chart."""
     traces = []
-    for club, g in rolling_df.groupby("club"):
+    for club in sort_clubs(rolling_df["club"].unique()):  # legend follows club order
+        g = rolling_df[rolling_df["club"] == club]
         g = g.dropna(subset=["spread_pct"]).sort_values(["session_date", "shot_time"])
         if g.empty:
             continue
@@ -612,7 +625,8 @@ def rolling_spread(rolling_df) -> dict:
 def trend_lines(history, value: str = "avg_carry", ylabel: str = "yd") -> dict:
     """One line per club over sessions. `value` is a club_history column."""
     traces = []
-    for club, g in history.groupby("club"):
+    for club in sort_clubs(history["club"].unique()):  # legend follows club order
+        g = history[history["club"] == club]
         g = g.sort_values("session_date")
         traces.append({
             "type": "scatter", "mode": "lines+markers", "name": club,

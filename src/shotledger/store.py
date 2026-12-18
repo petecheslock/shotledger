@@ -1,6 +1,7 @@
 """SQLite storage: a growing database of shots, appendable per report."""
 
 import json
+import math
 import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -65,6 +66,18 @@ _DROPPED_COLUMNS = {"facility"}
 # Added after the first release: the link archive (when we first saw a report,
 # when its share URL last resolved, and whether it still does).
 _REPORT_COLUMNS = {"first_seen_at": "TEXT", "last_seen_at": "TEXT", "link_status": "TEXT"}
+
+
+def _clean(value):
+    """Null out NaN before it reaches SQLite, which would store it as 0.0.
+
+    A club speed of "nan" arrives as a NaN float; it must become NULL, not a
+    fake zero that pollutes every average. Text columns deliberately store ""
+    (e.g. shot_time), so only NaN is touched here.
+    """
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
 
 
 class Store:
@@ -138,7 +151,7 @@ class Store:
         cols = ", ".join(SHOT_COLUMNS)
         update_clause = ", ".join(f"{c}=excluded.{c}" for c in SHOT_COLUMNS
                                   if c not in ("report_id", "shot_id"))
-        values = [tuple(row.get(c) for c in SHOT_COLUMNS) for row in rows]
+        values = [tuple(_clean(row.get(c)) for c in SHOT_COLUMNS) for row in rows]
         with self._conn() as conn:
             conn.executemany(
                 f"""INSERT INTO shots ({cols}) VALUES ({placeholders})

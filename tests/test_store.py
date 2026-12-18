@@ -1,3 +1,5 @@
+import sqlite3
+
 import pandas as pd
 import pytest
 
@@ -105,6 +107,33 @@ def test_store_load_shots_returns_dataframe_with_numeric_dtypes(store):
     df = store.load_shots()
     assert isinstance(df, pd.DataFrame)
     assert str(df["carry_yd"].dtype).startswith("float")
+
+
+def test_append_never_stores_nan(store):
+    """A NaN club speed (what "nan" measures become) must be written as NULL."""
+    store.append_shots([shot("a", club_speed=float("nan"))])
+    with sqlite3.connect(store.db_path) as conn:
+        assert conn.execute("SELECT club_speed_mph FROM shots").fetchone()[0] is None
+    assert store.load_shots().iloc[0]["club_speed_mph"] != 0.0
+
+
+def test_rebuild_cleans_nan_from_raw_json(tmp_path, sample_report):
+    """A club speed of NaN must never reach the database, even on rebuild."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    report = json.loads(json.dumps(sample_report))  # deep copy: NaN as float survives
+    first_id = report["StrokeGroups"][0]["Strokes"][0]["Id"]
+    report["StrokeGroups"][0]["Strokes"][0]["Measurement"]["ClubSpeed"] = float("nan")
+    # write the raw JSON the way TrackMan's API does it: a bare NaN literal
+    (raw / f"{report['Id']}.json").write_text(json.dumps(report))
+    store = Store(tmp_path / "shotledger.db")
+    store.upsert_report(report["Id"], session_date="2026-12-01", ball_type="Premium",
+                        altitude=0.0, temperature=25.0, shot_count=40)
+    store.rebuild_from_raw(raw)
+    with sqlite3.connect(store.db_path) as conn:
+        speeds = dict(conn.execute("SELECT shot_id, club_speed_mph FROM shots"))
+    assert speeds[first_id] is None            # the NaN shot becomes NULL
+    assert all(v is None or v > 0 for v in speeds.values())  # nothing stored as 0.0
 
 
 def test_old_database_is_migrated_in_place(tmp_path):

@@ -11,6 +11,8 @@ Conventions follow TrackMan's own shot-analysis guidance:
 import numpy as np
 import pandas as pd
 
+from .clubs import sort_values
+
 GLOSSARY = [
     ("σ (sigma / standard deviation)",
      "The typical distance of your shots from their average, in yards. About 2 out "
@@ -130,7 +132,7 @@ def dispersion_stats(shots: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     rows = [{"club": club, **_club_stats(g)} for club, g in shots.groupby("club")]
     df = pd.DataFrame(rows)
-    return df.sort_values("avg_carry_yd", ascending=False).reset_index(drop=True)
+    return sort_values(df).reset_index(drop=True)
 
 
 def aim_zone(shots: pd.DataFrame) -> pd.DataFrame:
@@ -167,7 +169,7 @@ def aim_zone(shots: pd.DataFrame) -> pd.DataFrame:
             "worst_case_from_target_yd": _r(abs(s["middle_side"]) + 2 * wider),
         })
     df = pd.DataFrame(rows)
-    return df.sort_values("avg_carry_yd", ascending=False).reset_index(drop=True)
+    return sort_values(df).reset_index(drop=True)
 
 
 def aim_window(shots: pd.DataFrame) -> pd.DataFrame:
@@ -212,7 +214,7 @@ def aim_window(shots: pd.DataFrame) -> pd.DataFrame:
             "robust_aim_carry_yd": _r((r_short + r_long) / 2),
         })
     df = pd.DataFrame(rows)
-    return df.sort_values("aim_carry_yd", ascending=False).reset_index(drop=True)
+    return sort_values(df).reset_index(drop=True)
 
 
 def dispersion_history(shots: pd.DataFrame) -> pd.DataFrame:
@@ -222,7 +224,9 @@ def dispersion_history(shots: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for (club, date), g in shots.groupby(["club", "session_date"]):
         rows.append({"club": club, "session_date": date, **_club_stats(g)})
-    return pd.DataFrame(rows).sort_values(["club", "session_date"]).reset_index(drop=True)
+    # club groups in canonical order, sessions chronological inside each
+    df = pd.DataFrame(rows).sort_values("session_date", kind="stable")
+    return sort_values(df).reset_index(drop=True)
 
 
 def rolling(shots: pd.DataFrame, window: int = 20) -> pd.DataFrame:
@@ -260,8 +264,8 @@ def rolling(shots: pd.DataFrame, window: int = 20) -> pd.DataFrame:
 def improvement(history: pd.DataFrame) -> pd.DataFrame:
     """First half vs second half of each club's sessions, with verdicts.
 
-    Ordered longest-club-first (by avg carry), like every other per-club
-    table; groupby alone would hand back alphabetical clubs."""
+    Ordered longest-club-first, like every other per-club table (clubs.py);
+    groupby alone would hand back alphabetical clubs."""
     if history.empty:
         return pd.DataFrame()
     rows = []
@@ -284,9 +288,7 @@ def improvement(history: pd.DataFrame) -> pd.DataFrame:
             "sessions": len(g),
             "lr_verdict": verdict,
         })
-    return (pd.DataFrame(rows)
-              .sort_values("avg_carry_yd", ascending=False)
-              .reset_index(drop=True))
+    return sort_values(pd.DataFrame(rows)).reset_index(drop=True)
 
 
 def _verdict(early, late) -> str:

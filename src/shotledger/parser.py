@@ -1,5 +1,6 @@
 """Convert raw TrackMan report JSON into flat shot rows (yards/mph)."""
 
+import math
 import re
 
 from .units import M_TO_YD, distance_to_yd, mps_to_mph
@@ -64,7 +65,7 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
             "total_yd": distance_to_yd(m.get("Total")),
             "carry_side_yd": distance_to_yd(m.get("CarrySide")),
             "total_side_yd": distance_to_yd(m.get("TotalSide")),
-            "club_speed_mph": _round(mps_to_mph(m["ClubSpeed"]), 2) if m.get("ClubSpeed") is not None else None,
+            "club_speed_mph": _club_speed_mph(m.get("ClubSpeed")),
             "ball_speed_mph": _round(mps_to_mph(m["BallSpeed"]), 2) if m.get("BallSpeed") is not None else None,
             "spin_rate_rpm": _round(m.get("SpinRate"), 1),
             "launch_angle": _round(m.get("LaunchAngle"), 2),
@@ -100,6 +101,28 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
 
 def _round(value, digits):
     return round(value, digits) if value is not None else None
+
+
+def _club_speed_mph(value):
+    """Club speed (m/s -> mph), or None when the measurement has no usable value.
+
+    TrackMan sometimes reports ClubSpeed as NaN (the literal `NaN` float or the
+    string "nan") or leaves it empty; SQLite stores NaN as a poison 0.0 that
+    pollutes every average, so it must never reach the database.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    if not isinstance(value, (int, float)) or math.isnan(value):
+        return None
+    return _round(mps_to_mph(value), 2)
 
 
 def _date_str(value):
