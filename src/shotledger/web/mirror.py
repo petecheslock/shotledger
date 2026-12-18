@@ -138,7 +138,9 @@ def register_mirror(app: FastAPI, data_dir_fn):
 
             # The reports endpoint — TrackMan's `<prefix>/api/reports/getreport` is
             # the same report, and your archive is the only copy that outlives a link.
-            if "getreport" in remainder:
+            # Activities (`a=<id>`) are fetched by the sibling `getactivityreport`;
+            # match either so a mirrored activity page answers from your archive too.
+            if "getreport" in remainder or "getactivityreport" in remainder:
                 response = await mirror_report(_report_id(request, body) or "")
                 return await response(scope, receive, send)
 
@@ -182,28 +184,45 @@ def _live_report(report_id: str) -> bytes | None:
     """
     from ..config import api_url_from_env, mirrors_real_trackman
     from ..scraper import fetch_report
-    from ..urlutil import parse_share_url
+    from ..urlutil import parse_share_url, ReportRef
 
     api_url = api_url_from_env()
     if not mirrors_real_trackman(api_url):
         return None
+    # A bare id doesn't say which service served it, so try a shared report and,
+    # if that comes back empty, one of your own activities. Parsing is part of the
+    # same guard: an id that isn't one (a stray path segment) is "no", not a 500.
     try:
-        payload = fetch_report(parse_share_url(report_id), api_url=api_url)
-    except Exception:  # noqa: BLE001 - expired, offline, malformed: all mean "no"
+        ref = parse_share_url(report_id)
+    except Exception:  # noqa: BLE001 - not a report id: the mirror holds nothing
         return None
-    return json.dumps(payload).encode("utf-8")
+    for kind in ("share", "activity"):
+        try:
+            candidate = ReportRef(report_id=ref.report_id, kind=kind)
+            payload = fetch_report(candidate, api_url=api_url)
+        except Exception:  # noqa: BLE001 - expired, offline, malformed: all mean "no"
+            continue
+        return json.dumps(payload).encode("utf-8")
+    return None
 
 
 def _report_id(request: Request, body: bytes) -> str | None:
-    """The report id the app asked for: its POST body first, then the page's `?r=`."""
+    """The report id the app asked for: its POST body first, then the page's query.
+
+    Shared reports are requested with ``ReportId`` / ``?r=``; your own historical
+    activities with ``ActivityId`` / ``?a=``. The archived copy is keyed by id
+    alone, so either way the id it comes under is fine.
+    """
     if body:
         try:
             parsed = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             parsed = None
-        if isinstance(parsed, dict) and parsed.get("ReportId"):
-            return str(parsed["ReportId"])
-    return request.query_params.get("r")
+        if isinstance(parsed, dict):
+            for key in ("ReportId", "ActivityId"):
+                if parsed.get(key):
+                    return str(parsed[key])
+    return request.query_params.get("r") or request.query_params.get("a")
 
 
 def _proxy(remote_origin: str, path: str, request: Request, body: bytes) -> Response:

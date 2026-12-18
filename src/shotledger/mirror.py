@@ -275,8 +275,10 @@ from the mirror's own routes, which proxy TrackMan while the link still lives.
     }
     if (mirrored === null)
       return null;      // anything else — analytics, fonts, TrackMan's real pages
-    if (/getreport(\/|$|\?)/i.test(mirrored)) {
+    if (/get(activity)?report(\/|$|\?)/i.test(mirrored)) {
       // The report itself always comes from the payload embedded in this page.
+      // Shared reports are fetched by `getreport`, your own activities by
+      // `getactivityreport`; both are answered from the one embedded payload.
       const reportId = (body && body.ReportId) || mirror.reportId
         || new URLSearchParams(location.search).get('r');
       return '/_mirror-report/' + encodeURIComponent(reportId || '');

@@ -1,13 +1,21 @@
 # ShotLedger
 
-Personal golf shot database: scrape TrackMan **share-report** URLs (the
-`web-dynamic-reports.trackmangolf.com/?r=...` links) into a growing local SQLite
+Personal golf shot database: scrape TrackMan report URLs into a growing local SQLite
 database of your shots, with a web dashboard for distance / dispersion stats,
 charts, CSVs, and shot cleanup — including trends across all your range sessions.
 
+Two kinds of `web-dynamic-reports.trackmangolf.com` link work:
+
+- **Shared reports** — `/?r=<id>` — a report someone shared with you (or you emailed).
+- **Your own activities** — `/?a=<id>` — a historical session you reach from your
+  TrackMan history. These are *not* shared links; the page still renders them, so
+  you can scrape your past sessions even when they were never shared.
+
 No login and no browser scraping: the report page is a React app that pulls full shot
-JSON from `https://golf-player-activities.trackmangolf.com/api/reports/getreport`, and
-this tool calls that API directly with the report id from your share link.
+JSON from `golf-player-activities.trackmangolf.com` — `api/reports/getreport` for a
+shared report (`ReportId`), or `api/reports/getactivityreport` for one of your own
+activities (`ActivityId`) — and this tool calls that API directly with the id from your
+link. Neither endpoint needs authentication.
 
 ## Setup
 

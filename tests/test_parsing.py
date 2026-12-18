@@ -2,7 +2,7 @@ import pytest
 
 from shotledger.units import mps_to_mph, m_to_yd
 from shotledger.urlutil import parse_share_url, ReportRef
-from conftest import SHARE_URL
+from conftest import SHARE_URL, ACTIVITY_URL, ACTIVITY_ID
 
 
 def test_meters_to_yards():
@@ -42,3 +42,28 @@ def test_parse_share_url_rejects_url_without_report_id():
 def test_parse_share_url_rejects_garbage():
     with pytest.raises(ValueError):
         parse_share_url("not a url at all")
+
+
+def test_parse_share_url_reads_activity_id_and_kind():
+    ref = parse_share_url(ACTIVITY_URL)
+    assert ref.report_id == ACTIVITY_ID
+    assert ref.kind == "activity" and ref.is_activity
+    assert ref.ball_type == "Premium"
+    assert ref.altitude == 0.0 and ref.temperature == 25.0
+
+
+def test_parse_share_url_share_kind_is_share():
+    assert parse_share_url(SHARE_URL).kind == "share"
+
+
+def test_activity_ref_rebuilds_url_with_activity_param():
+    # A rebuilt link must use `a=`, or the app would read it as a (nonexistent)
+    # shared report.
+    url = parse_share_url(ACTIVITY_URL).share_url()
+    assert f"a={ACTIVITY_ID}" in url and "r=" not in url
+
+
+def test_parse_share_url_error_names_both_id_parameters():
+    with pytest.raises(ValueError) as exc:
+        parse_share_url("https://web-dynamic-reports.trackmangolf.com/?dm=c")
+    assert "r=<id>" in str(exc.value) and "a=<id>" in str(exc.value)

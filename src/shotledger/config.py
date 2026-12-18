@@ -9,6 +9,25 @@ ARCHIVE_DIR_ENV = "SHOTLEDGER_ARCHIVE_DIR"
 API_URL_ENV = "SHOTLEDGER_API_URL"
 MIRROR_ENV = "SHOTLEDGER_MIRROR"
 DEFAULT_API_URL = "https://golf-player-activities.trackmangolf.com/api/reports/getreport"
+# A link to one of your own sessions (`a=<id>`) is served by the same service at a
+# different path: a shared report is fetched by ReportId, a historical activity by
+# ActivityId. Keep it derived so pointing SHOTLEDGER_API_URL at a test double or a
+# proxy moves both endpoints together.
+DEFAULT_ACTIVITY_API_URL = DEFAULT_API_URL.replace("getreport", "getactivityreport")
+
+
+def api_url_for(kind: str, api_url: str | None = None) -> str:
+    """The reports endpoint for a ref kind, honouring an explicit override.
+
+    A shared report uses the configured ``api_url`` (``getreport`` by default). An
+    activity is the sibling ``getactivityreport`` path — off the same host whether
+    api_url is the real default or a mock, so tests that point at a double catch
+    both endpoints under it.
+    """
+    if kind == "activity":
+        base = api_url or api_url_from_env()
+        return base.replace("getreport", "getactivityreport") or DEFAULT_ACTIVITY_API_URL
+    return api_url or api_url_from_env()
 
 
 def archive_dir_from_env() -> Path | None:

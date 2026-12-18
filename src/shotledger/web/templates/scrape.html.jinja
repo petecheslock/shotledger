@@ -3,8 +3,10 @@
 {% block content %}
 <div class="panel">
   <h2>Add reports</h2>
-  <p class="muted">Paste one or more TrackMan share URLs (web-dynamic-reports.trackmangolf.com/?r=…), one per line.</p>
-  <textarea id="urls" placeholder="https://web-dynamic-reports.trackmangolf.com/?r=XXXX-XXXX&nd_ballType=Premium&…"></textarea>
+  <p class="muted">Paste one or more TrackMan report URLs, one per line — a shared
+    report (<code>/?r=…</code>) or one of your own past sessions
+    (<code>/?a=…</code>), both from web-dynamic-reports.trackmangolf.com.</p>
+  <textarea id="urls" placeholder="https://web-dynamic-reports.trackmangolf.com/?a=XXXX-XXXX&nd_ballType=Premium&…"></textarea>
   <div style="margin-top:.7rem">
     <button class="primary" id="go" onclick="scrapeAll()">Scrape</button>
     <span id="status" class="muted"></span>

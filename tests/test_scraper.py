@@ -2,7 +2,7 @@ import pytest
 
 from shotledger.scraper import fetch_report, ReportFetchError
 from shotledger.urlutil import parse_share_url
-from conftest import SHARE_URL, REPORT_ID
+from conftest import SHARE_URL, REPORT_ID, ACTIVITY_URL, ACTIVITY_ID
 
 
 def make_fake_post(payload, status=200, calls=None):
@@ -53,3 +53,36 @@ def test_fetch_report_empty_body_raises_clean_error():
     ref = parse_share_url(SHARE_URL)
     with pytest.raises(ReportFetchError):
         fetch_report(ref, post=make_fake_post({}, status=200))
+
+
+def test_activity_url_posts_activity_id_to_activity_endpoint(sample_report):
+    # A link to one of your own sessions is fetched by ActivityId from the sibling
+    # getactivityreport path, not by ReportId from getreport.
+    calls = []
+    ref = parse_share_url(ACTIVITY_URL)
+    fetch_report(ref, post=make_fake_post(sample_report, calls=calls))
+    url, body = calls[0]
+    assert url == ("https://golf-player-activities.trackmangolf.com"
+                   "/api/reports/getactivityreport")
+    assert body == {"ActivityId": ACTIVITY_ID, "Altitude": 0.0,
+                    "Temperature": 25.0, "BallType": "Premium"}
+
+
+def test_activity_endpoint_follows_a_mock_api_override(sample_report):
+    # Pointing SHOTLEDGER_API_URL (here, api_url) at a double moves the activity
+    # endpoint under the same double, so tests never reach the real host.
+    calls = []
+    ref = parse_share_url("https://x.test/?a=zzz")
+    fetch_report(ref, api_url="http://mock.local/getreport",
+                 post=make_fake_post(sample_report, calls=calls))
+    assert calls[0][0] == "http://mock.local/getactivityreport"
+
+
+def test_bare_id_still_fetches_as_a_shared_report(sample_report):
+    # A bare id carries no kind, so it keeps the old share behaviour unchanged.
+    calls = []
+    fetch_report(parse_share_url(REPORT_ID),
+                 post=make_fake_post(sample_report, calls=calls))
+    assert calls[0][0].endswith("/api/reports/getreport")
+    assert calls[0][1] == {"ReportId": REPORT_ID, "Altitude": None,
+                           "Temperature": None, "BallType": None}

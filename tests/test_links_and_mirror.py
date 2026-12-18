@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import REPORT_ID, SHARE_URL
+from conftest import REPORT_ID, SHARE_URL, ACTIVITY_URL, ACTIVITY_ID
 from shotledger.api import create_app
 from shotledger.archive import (archive_links, build_records, check_link,
                                 merge_links_jsonl, LinkRecord)
@@ -119,6 +119,17 @@ def test_live_url_follows_the_reports_own_id(sample_report):
         f"r={REPORT_ID}")
     # a link already carrying the report's id is kept verbatim, extras and all
     assert live_share_url(SHARE_URL, sample_report) == SHARE_URL
+
+
+def test_live_url_of_an_activity_keeps_the_activity_param(sample_report):
+    # sample_report's canonical Id is REPORT_ID, different from the activity id in
+    # the link; the re-opened link must update the `a` it came in, not add an `r`.
+    live = live_share_url(ACTIVITY_URL, sample_report)
+    assert f"a={REPORT_ID}" in live and f"a={ACTIVITY_ID}" not in live
+    assert "r=" not in live
+    # an activity link already carrying the payload's own id is kept verbatim
+    assert live_share_url(f"https://x.test/?a={REPORT_ID}", sample_report) == (
+        f"https://x.test/?a={REPORT_ID}")
 
 
 def test_rebuild_keeps_urls_and_link_history(tmp_path, sample_report):

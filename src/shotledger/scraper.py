@@ -4,8 +4,6 @@ import requests
 
 from .urlutil import ReportRef
 
-DEFAULT_API_URL = "https://golf-player-activities.trackmangolf.com/api/reports/getreport"
-
 
 class ReportFetchError(Exception):
     """Raised when a report cannot be fetched or is empty/expired."""
@@ -28,11 +26,20 @@ def _default_post(url, json, timeout, headers):
 
 
 def fetch_report(ref: ReportRef, post=None, api_url: str | None = None, timeout: float = 30.0):
-    """POST to the reports API and return the raw report payload."""
+    """POST to the reports API and return the raw report payload.
+
+    A shared report and one of your own historical activities are fetched from the
+    same service but different paths, and keyed differently: a share posts its id
+    as ``ReportId`` to `getreport`, an activity posts its id as ``ActivityId`` to
+    `getactivityreport`. Everything after the fetch — normalization, payload shape,
+    parsing — is identical, so only the request differs here.
+    """
     post = post or _default_post
-    api_url = api_url or _api_url_from_env()
+    from .config import api_url_for
+    api_url = api_url_for(ref.kind, api_url)
+    id_key = "ActivityId" if ref.is_activity else "ReportId"
     body = {
-        "ReportId": ref.report_id,
+        id_key: ref.report_id,
         "Altitude": ref.altitude,
         "Temperature": ref.temperature,
         "BallType": ref.ball_type,
@@ -88,18 +95,15 @@ def fetch_json(url: str, get=None, timeout: float = 30.0):
 
 def report_link_alive(ref: ReportRef, post=None, api_url: str | None = None,
                       timeout: float = 30.0) -> bool:
-    """Whether a share link still resolves — fetched and discarded.
+    """Whether a report link still resolves — fetched and discarded.
 
-    True only when the API returns a non-empty payload; an expired link answers
-    200 with nothing in it, so a status code alone is not the answer.
+    Works for either kind on the ref (a share or one of your own activities),
+    because `fetch_report` picks the endpoint from `ref.kind`. True only when the
+    API returns a non-empty payload; an expired link answers 200 with nothing in
+    it, so a status code alone is not the answer.
     """
     try:
         payload = fetch_report(ref, post=post, api_url=api_url, timeout=timeout)
     except ReportFetchError:
         return False
     return bool(payload.get("StrokeGroups"))
-
-
-def _api_url_from_env() -> str:
-    from .config import api_url_from_env
-    return api_url_from_env()
