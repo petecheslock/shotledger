@@ -2,8 +2,9 @@
 
 Things to fix later. Add entries with `- [ ]`, check off when done.
 
-Items are listed **in planned execution order** (structural dependencies first).
-Execution order with reasoning at the bottom.
+Technical items are listed **in planned execution order** (structural dependencies
+first). Planned features have independent numbers; the current execution order
+with reasoning is at the bottom.
 
 > 2026-12-22: statuses below were audited against the current code. The detailed
 > notes underneath each item are historical research; where they disagree with
@@ -13,6 +14,9 @@ Execution order with reasoning at the bottom.
 > items 4, 6, and 7 are not implemented. Item 8 remains open only
 > if the originally proposed tall vertical corridor is still wanted—the current
 > implementation instead uses a rotated horizontal map with equal axis scaling.
+> Item 9 (club-face impact heatmap) has completed research and design; it is not
+> implemented. Item 10 (well-struck gapping) is also researched but awaiting the
+> owner's 50° wedge club-speed range.
 >
 > Key global notes:
 > - All figures are hand-built **JSON dicts** rendered by Plotly **2.35.2 from
@@ -22,6 +26,26 @@ Execution order with reasoning at the bottom.
 >   comparisons are safe.
 > - The CLI is now serve-only; historical references to `analyze`, `trends`, and
 >   `dispersion` CLI commands do not describe the current interface.
+>
+> ### Completed since the last audit
+>
+> - **Items 2 and 3:** standardized Middle 60 terminology and explanations;
+>   completed bounded date filtering, validation, legacy `since` handling,
+>   OpenAPI parameter documentation, and filter-preserving page/CSV links.
+> - **Regression coverage:** added store, API, page, stats, and OpenAPI tests for
+>   those changes.
+> - **Sample data:** created `/tmp/shotledger-sample/shotledger.db` with 120 shots
+>   across 2026-01-15, 2026-06-15, and 2026-12-01 for isolated API testing. The
+>   project's real data directory was not modified.
+>
+> ### Verification still needed
+>
+> - Run the full pytest suite in an environment with `uv` and the project
+>   dependencies installed.
+> - Start the app with `SHOTLEDGER_DATA_DIR=/tmp/shotledger-sample` and run the
+>   live HTTP/OpenAPI checks. This sandbox could not install or import the
+>   required FastAPI/pandas/uvicorn dependencies, so the live server was not
+>   started here.
 
 ## Bugs
 
@@ -358,7 +382,7 @@ Execution order with reasoning at the bottom.
   > 2026-12-22: **NOT IMPLEMENTED.** `figures.distance_box()` is still the original
   > box plot plus raw-shot overlay. There are no percentile helpers, p20/p80
   > interval fields, range/band/tick encoding, direct value annotations, or direct
-  > figure-structure tests. Item 2's terminology should be settled first.
+  > figure-structure tests. Item 2's terminology is settled and can be reused.
 
   Current viz: `figures.distance_box()` (figures.py:22-43) — a horizontal
   Plotly box (quartiles/median, outlier dots beyond the whiskers) with raw
@@ -971,6 +995,596 @@ Execution order with reasoning at the bottom.
   `fairway_dispersion`/`_fairway_layout`, so do them together or back-to-back to
   avoid churn; only shares the club-ordering/palette dependency with item 1.
 
+## Planned features
+
+- [ ] **10. Well-struck iron gapping analysis** — isolate shots that meet the
+  owner's strike, club-speed and smash-factor criteria, then show the carry
+  gapping those shots actually produce. This is a **new, separate analysis
+  view**, not another series, column or overlay in the existing graphs/tables.
+  > 2026-12-22: **RESEARCHED / NOT IMPLEMENTED.** Owner decisions: use a
+  > ±5 mm centre-face tolerance in both directions, and include the 50° wedge
+  > alongside the 5-iron through PW. The 50° wedge still needs an estimated
+  > club-speed range before it can qualify shots; do not invent one from the
+  > other clubs. All supplied T250 lofts and solid-amateur smash-factor ranges
+  > are recorded below so the rules are explicit and testable.
+  >
+  > **Full step-by-step product/technical design:**
+  > [`docs/plans/2026-12-22-well-struck-gapping-design.md`](docs/plans/2026-12-22-well-struck-gapping-design.md).
+  > Settled display choices: dedicated Gapping page; mean qualifying carry as the
+  > primary statistic with median/range context; full-bag summaries and gaps with
+  > the selected club highlighted rather than filtered out. The detailed design
+  > covers page layout, qualification, API semantics, chart/gap table, shot
+  > drill-down, empty/provisional states, implementation steps, and acceptance tests.
+
+  ### Research findings that constrain the design
+
+  - TrackMan defines **Impact Height** as vertical distance above/below the
+    centre of the club face and **Impact Offset** as horizontal heel/toe distance
+    from that centre. Smash Factor is ball speed / club speed and measures energy
+    transfer; it is affected by impact location, dynamic loft and other factors,
+    so it must not be treated as a stand-alone strike-location measurement.
+    Sources: TrackMan Help Center, *Impact Height (Tee to Green)*,
+    *Impact Offset (Tee to Green)* and *Smash Factor (Tee to Green)*:
+    https://support.trackmangolf.com/hc/en-us/articles/39724519074843-Parameters-Impact-Height-Tee-to-Green
+    https://support.trackmangolf.com/hc/en-us/articles/39724554752155-Parameters-Impact-Offset-Tee-to-Green
+    https://support.trackmangolf.com/hc/en-us/articles/39726314021915-Parameters-Smash-Factor-Tee-to-Green
+  - ShotLedger already stores the required fields: `club`, `carry_yd`,
+    `club_speed_mph`, `smash_factor`, `impact_height`, `impact_offset`.
+    `parser.py` preserves TrackMan's impact values in **metres**; the existing
+    display layer multiplies them by 1000 for millimetres. The new filter must
+    compare `abs(impact_height) <= 0.005` and
+    `abs(impact_offset) <= 0.005` in stored units, never compare millimetres to
+    the raw values. Missing values must not qualify as zero/centred strikes.
+  - Gapping guidance supports averaging repeatable, well-struck shots and
+    looking at adjacent-carry gaps; it does not support turning one average into
+    a precise loft bend recommendation. FlightScope recommends at least five
+    solid shots per club and removing mishits; its gapping guide likewise uses
+    small gapping sessions and average carry. Treat this feature as evidence for
+    a fitting discussion, not an automatic “bend X degrees” diagnosis.
+    Sources: https://flightscope.com/blogs/blogs/club-gapping-with-mevo-getting-started
+    and https://www.hirekogolf.com/blog/post/guide-to-gapping-your-irons-correctly-solving-iron-distance-gaps
+  - Carry (not total distance) is the appropriate comparison because roll and
+    ground conditions affect total distance. Existing hidden-shot tombstones and
+    all current `scope`/date filtering must apply before qualification, so hidden
+    shots cannot reappear in this analysis. The selected `club` is a display
+    highlight for the full-bag gapping view, not a SQL exact-club restriction.
+
+  ### Feature checklist
+
+  - [ ] **Dedicated page and navigation:** add `/gapping` and a Gapping navigation
+    link after Dispersion, with a short explanation that this
+    isolates qualifying shots and does not alter the existing overview,
+    dispersion, trends, club or shot tables/charts.
+  - [ ] **Reusable qualification rules:** put the club criteria in a small
+    pure-Python module (for example `gapping.py`) rather than scattering them
+    through Jinja or route code. Return both qualifying shots and per-club
+    summaries so the page and JSON API use exactly the same calculation.
+  - [ ] **Centre-face strike filter:** require both horizontal and vertical
+    impact to be within ±5 mm of face centre (raw stored tolerance ±0.005 m),
+    with missing strike data excluded and the unit conversion documented.
+  - [ ] **Club-speed filter:** use the owner's estimated ranges, inclusive at
+    both ends, based on their 100–103 mph swing speed:
+
+    | Club | Estimated club speed (mph) |
+    | --- | --- |
+    | 5-iron | 83–86 |
+    | 6-iron | 81–84 |
+    | 7-iron | 79–83 |
+    | 8-iron | 77–81 |
+    | 9-iron | 75–79 |
+    | PW | 73–77 |
+
+    Club names must normalize to TrackMan's `5 Iron` … `9 Iron`,
+    `Pitching Wedge`/`PW`, and `50 Wedge` forms without accidentally including
+    other wedges or clubs.
+  - [ ] **Smash-factor filter:** use the owner's solid-amateur ranges, inclusive
+    at both ends, matched to the stated T250 lofts:
+
+    | Club | T250 loft | Solid amateur smash factor |
+    | --- | --- | --- |
+    | 5-iron | 24° | 1.34–1.40 |
+    | 6-iron | 27° | 1.31–1.37 |
+    | 7-iron | 30.5° | 1.30–1.36 |
+    | 8-iron | 34.5° | 1.28–1.33 |
+    | 9-iron | 38.5° | 1.24–1.30 |
+    | PW | 43° | 1.18–1.25 |
+    | 50° wedge | 50° | 1.12–1.20 |
+
+    Missing club speed, smash factor, carry or either impact measurement excludes
+    that shot from the qualifying set; retain the total-shot count so the user
+    can see how selective the filter is.
+  - [ ] **Resolve the 50° wedge speed input:** ask the owner for its estimated
+    club-speed range (or explicitly leave that club unqualified with a visible
+    explanation). Do not silently reuse the PW range or extrapolate a value.
+  - [ ] **Well-struck carry summary:** for each supported club show total shots,
+    qualifying shots, **mean qualifying carry** as the primary statistic, median
+    and qualifying carry range as context. Keep a minimum-sample policy
+    visible—at least five qualifying shots is a useful review threshold, while
+    smaller samples remain visible as provisional rather than disappearing.
+  - [ ] **Adjacent-club gapping:** calculate signed and absolute gaps between
+    consecutive qualifying carry estimates in bag order (5 → 6 → 7 → 8 → 9 → PW
+    → 50° wedge), only when both clubs have usable qualifying data. Label gaps
+    as provisional when either side has fewer than five qualifying shots; do not
+    compare across an unsupported/missing club as though it were a direct gap.
+  - [ ] **Comparison without changing existing visuals:** on the new page only,
+    optionally show each club's all-shot carry average beside its qualifying
+    carry average to explain why the filtered result differs. Do not add this
+    series/column to existing graphs or tables.
+  - [ ] **Scope, club highlight, and shot drill-down:** support the existing
+    all/latest/date filters, preserve them in links, and keep the full bag for
+    summaries/gaps while highlighting the selected club and its qualifying shots.
+    Provide a compact list to inspect individual qualifying shots. Reuse the
+    existing shot-detail/hide flow rather than creating a second shot-editing system.
+  - [ ] **JSON endpoint and OpenAPI:** expose the same qualification/summary
+    result under a dedicated endpoint (for example `/api/gapping`) with the
+    shared filters documented. Keep existing `/api/stats`, `/api/shots`, and
+    dispersion response shapes unchanged.
+  - [ ] **Tests:** cover inclusive speed/smash boundaries, ±5 mm boundaries in
+    stored metres, missing/NaN values, club-name aliases, hidden shots, scoped
+    data, small samples, missing adjacent clubs, gap signs/order, and page/API
+    smoke tests. Use synthetic shot frames for exact boundary tests plus the
+    existing sample-report fixture for integration tests.
+  - [ ] **Documentation:** add the new page and endpoint to README/OpenAPI
+    documentation, including the criteria, units, provisional-sample warning,
+    and the fact that these are observations for loft fitting—not automatic
+    loft-change prescriptions.
+
+  ### Integration touch points
+
+  - New pure calculation module: `src/shotledger/gapping.py` (or a focused
+    addition to `stats.py` if kept very small).
+  - API: `src/shotledger/api.py`, reusing `load_shots_data` / `ShotFilters`.
+  - Page: `src/shotledger/web/pages.py`, a new Jinja template, and the nav in
+    `web/templates/base.html.jinja`.
+  - Existing data needs **no schema migration or re-scrape**: the required shot
+    fields already exist in `parser.py` / `store.py`.
+  - Tests: new `tests/test_gapping.py` plus focused additions to
+    `tests/test_api.py` and `tests/test_pages.py`.
+
+  Structural position: **independent of the existing chart redesigns**; it can
+  be implemented after the shared filtering/statistics foundations without
+  changing items 4, 6, 7 or 8. The only product input still needed before a
+  complete 50° wedge implementation is its estimated club-speed range.
+
+- [ ] **9. Club-face impact-location heatmap**
+  > 2026-12-22: **RESEARCH AND DESIGN COMPLETE; NOT IMPLEMENTED.** Implement as a
+  > dedicated **Impact** page using the existing scoped shot query. No SQLite
+  > schema change, re-scrape, Python plotting dependency, or new JavaScript package
+  > is required. The agreed design is: original generic club-face SVG artwork,
+  > a custom Canvas renderer, a Gaussian kernel-density heatmap clipped to the
+  > face, and optional raw-shot points.
+
+  ### Goal and user flow — research settled
+
+  Show where shots struck the club face, pooled over any existing scope:
+
+  - All sessions or latest session.
+  - Inclusive `from` / `to` dates, `since`, and existing relative presets.
+  - One club at a time, ordered with `sort_clubs()` / `club_sort_key()`.
+  - Generic face family: driver, fairway wood/hybrid, or iron/wedge.
+
+  TrackMan Performance Studio's own Impact Location view shows **actual impact
+  points for selected individual shots and a heatmap for entire shot groups**
+  (<https://www.youtube.com/watch?v=PdYGQ2jIHdk>, transcript around 06:09).
+  Mirror that useful two-mode behaviour:
+
+  - **Density mode (default for a group):** smoothed relative-density heatmap.
+  - **Shots mode:** individual impact points, optionally over a faint heatmap.
+  - A three-state control is clearer than two unrelated toggles:
+    `Heatmap`, `Heatmap + shots`, `Shots only`.
+  - For fewer than two valid points, force `Shots only` and explain why KDE is
+    unavailable. For a large group, default to heatmap to avoid overplotting.
+
+  The page should include the shared scope toolbar, club selector, face map,
+  colour legend, concise strike summary, and a semantic shot list. Empty scopes
+  and scopes without usable impact measurements need explicit empty states rather
+  than a blank map.
+
+  Route and navigation:
+
+  - `GET /impact` for the server-rendered page.
+  - `GET /api/impact` for the same prepared payload, using the existing
+    `ShotFilters` dependency so it appears in OpenAPI.
+  - Add **Impact** to `base.html.jinja`, preferably after **Dispersion**.
+  - Reuse `_scope_params()`, `_date_params()`, and `_scope_toolbar.html.jinja`.
+  - Preserve `scope`, `from`, `to`, `since`, and `club` in links and filter forms.
+  - Do not change response shapes of existing APIs.
+
+  A panel on Dispersion is a later alternative, not part of v1. Keeping the first
+  version on its own page avoids crowding the existing dispersion visualizations.
+
+  ### End-to-end implementation sequence
+
+  Build and verify in this order so each layer is testable before the next:
+
+  1. **Prepare data:** add pure `impact.py` functions for validation, unit
+     conversion, family selection, points, summary, and JSON-safe payloads.
+  2. **Test calculations:** cover missing values, signs, small samples, constant
+     coordinates, summaries, and family mapping before writing UI code.
+  3. **Add page/API plumbing:** register `/impact` and `/api/impact` with the
+     existing filter dependency; verify empty, scoped, reversed-date, and hidden-
+     shot behaviour.
+  4. **Add static assets:** create original face paths and the Canvas renderer;
+     mount `/static` with FastAPI `StaticFiles` before the catch-all report route.
+  5. **Verify packaging:** build the wheel and container; confirm JS/SVG files are
+     present and `/static/...` returns 200 from the installed package.
+  6. **Render the face:** draw outline, centre crosshair, direction labels, and
+     responsive high-DPI canvas before adding density.
+  7. **Add density and points:** calculate the KDE grid, clip it to the face path,
+     then draw points and the relative-density legend.
+  8. **Add interaction and accessibility:** mode control, pointer hit-testing,
+     shot details, semantic shot list, resize behaviour, and loading/error states.
+  9. **Document and smoke-test:** README page/API/filter/units notes, browser
+     checks for every face family, and full pytest plus container verification.
+
+  ### Data findings — no migration needed
+
+  `parser.SHOT_COLUMNS`, the `shots` table, and existing databases already contain:
+
+  | Field | TrackMan meaning | Stored unit | Heatmap unit |
+  |---|---|---|---|
+  | `impact_offset` | Horizontal position relative to face centre | metres | millimetres |
+  | `impact_height` | Vertical position relative to face centre | metres | millimetres |
+
+  Convert with `value * 1000`; do not run the yard/mile-style distance conversion
+  used for carry and side. The existing display rules in `columns.py` and
+  `base.html.jinja` already use this `1000` multiplier.
+
+  Coordinate convention to preserve and label:
+
+  - Positive `impact_offset` → toe; negative → heel.
+  - Positive `impact_height` → top/high; negative → bottom/low.
+  - `(0, 0)` is TrackMan's calculated face centre.
+
+  TrackMan sources:
+
+  - <https://support.trackmangolf.com/hc/en-us/articles/39724519074843-Parameters-Impact-Height-Tee-to-Green>
+  - <https://support.trackmangolf.com/hc/en-us/articles/39724554752155-Parameters-Impact-Offset-Tee-to-Green>
+  - <https://doi.org/10.58445/rars.4237> explicitly describes positive offset as
+    toe and positive height as top for TrackMan 4 data.
+
+  The raw fixture also has a `Stroke.ImpactLocation` object with the same values;
+  the current parser reads `Measurement.ImpactHeight` and `Measurement.ImpactOffset`.
+  Keep the current measurement fields for consistency and do not add a second data
+  source. In the 40-shot fixture both fields are present for every shot; observed
+  ranges are approximately −21.39…12.84 mm high and −19.89…19.89 mm offset.
+
+  Filtering and visibility already come from `Store.load_shots()`:
+
+  - `session_date` and club filters are applied in SQL.
+  - Hidden shots are deleted from `shots` and protected by tombstones, so they
+    cannot leak into this feature.
+  - Rebuild-from-raw automatically retains both impact fields.
+  - Old databases already have both columns; no new `_SCHEMA` column is needed.
+
+  **Filter semantic to preserve:** latest scope currently means the latest session
+  in the whole database, then the club predicate is applied. Do not silently change
+  this to “latest session in which the selected club appears” as part of item 9.
+  If that behaviour is wanted later, specify and test it as a separate filter change.
+
+  ### Renderer decision and implementation
+
+  Use a small browser-side **Canvas 2D renderer**, not a rectangular Plotly heatmap
+  over an image:
+
+  - Plotly 2.35.2 is already present, but a heatmap trace cannot easily be clipped
+    to an arbitrary club-face outline. A rectangular density layer would imply
+    impacts outside the physical face and look misleading.
+  - Canvas supports `save()`, the face `Path2D`, `clip()`, drawing, and `restore()`.
+    This provides the required arbitrary clipping without another dependency.
+  - Browser reference: <https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/clip>
+  - Composite alternative if needed:
+    `globalCompositeOperation = "destination-in"`;
+    <https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/globalCompositeOperation>
+
+  Modules and assets:
+
+  - `src/shotledger/impact.py`: pure Python preparation of valid millimetre points,
+    summary statistics, family selection, and JSON-safe payload shared by page/API.
+  - `src/shotledger/web/static/impact.js`: density-grid calculation and Canvas draw;
+    no frontend build step or new JavaScript dependency.
+  - `src/shotledger/web/static/club-faces.js` or a JSON/path module: original path
+    data for generic driver, fairway wood/hybrid, and iron/wedge outlines. Keeping
+    path data in JS avoids async SVG loading and lets the same `Path2D` string be
+    used for drawing and clipping. A separate SVG file is only needed if a visual
+    preview/export requires standalone artwork.
+  - `src/shotledger/web/templates/impact.html.jinja`: controls, map, legend, summary,
+    shot list, and empty states.
+  - `src/shotledger/web/pages.py`: `/impact` route using `load_shots_fn(request)`.
+  - `src/shotledger/api.py`: `/api/impact` using the existing `ShotFilters`.
+  - `src/shotledger/web/templates/base.html.jinja`: navigation and shared styling.
+
+  **Static serving is not currently implemented.** `web/` has templates and mirror
+  code but no static directory or `/static` mount. Add, in `create_app()` before
+  the root `/{report_id}` catch-all:
+
+  ```python
+  from pathlib import Path
+  from fastapi.staticfiles import StaticFiles
+
+  static_dir = Path(__file__).parent / "web" / "static"
+  app.mount("/static", StaticFiles(directory=static_dir), name="static")
+  ```
+
+  FastAPI's documented mount pattern:
+  <https://fastapi.tiangolo.com/tutorial/static-files/>. Reference the assets as
+  `/static/impact.js` and `/static/club-faces.js`; do not use filesystem paths in
+  browser URLs. Keep all assets same-origin so rendering/export does not taint the
+  canvas or require a remote network request.
+
+  **Packaging must be tested, not assumed.** Hatchling documentation says
+  non-Python files need explicit build inclusion rules
+  (<https://hatch.pypa.io/latest/config/build.html>). The existing Dockerfile copies
+  `src/` and expects templates in the wheel, but there is no static mount today.
+  Add the minimal wheel `artifacts`/`include` rule needed for `web/static` (and
+  confirm the existing templates remain included), then inspect the built wheel and
+  run the container smoke test. `uv` is unavailable in this research sandbox, so
+  this remains an implementation verification step rather than a completed check.
+
+  ### Face artwork and coordinate mapping
+
+  Create simple original vector outlines; do not copy brand-specific artwork or
+  depend on remote image URLs. The artwork is schematic, not a claim about the
+  user's actual club model.
+
+  Use one shared millimetre coordinate system for outline, density, points, and
+  crosshair:
+
+  - Canvas/SVG x increases from heel to toe.
+  - Canvas/SVG y increases downward, so convert height with `y = centre_y - height_mm`.
+  - Keep x/y scales equal so distances and density blobs are not distorted.
+  - Mark face centre at `(0, 0)` with a subtle crosshair.
+  - Label heel/toe and low/high directly on or around the face.
+  - Include a short note: “Schematic face; positions are relative to TrackMan's
+    calculated face centre.”
+
+  Reuse `clubs.py` family classification rather than relying only on
+  `club_category`, which is an unnormalised TrackMan string. Expose the private
+  `_loft_and_family()` result through a small public `club_family()` helper rather
+  than duplicating regex rules in `impact.py`. Wedges should use the iron/wedge
+  outline; putters and unknown clubs get an explicit “face view unavailable” state
+  in v1. Do not silently show an iron face for an unknown club or putter.
+
+  **Viewing convention:** use a simple face-on diagram with **heel on the left and
+  toe on the right for a right-handed player**, matching the usual left-to-right
+  swing/impact diagrams. Map positive TrackMan offset (toe) to increasing screen x;
+  negative offset (heel) to decreasing screen x. Keep high at the top and low at
+  the bottom. Label both directions in words and state “face-on schematic” in the
+  caption. Do not claim a golfer-facing or ball-facing perspective unless that
+  orientation is separately verified against TrackMan's own display. Left-handed
+  data keeps the same TrackMan toe/heel signs; any mirrored golfer-facing view is
+  a later explicit option, not part of v1.
+
+  Real fitting products may allow club width/height calibration because generic
+  artwork cannot reproduce every head. That is a later enhancement; v1 must label
+  the outline as schematic and must not claim millimetre-perfect face boundaries.
+
+  ### Density calculation
+
+  Calculate a two-dimensional Gaussian kernel-density estimate (KDE), not merely a
+  count of coloured dots:
+
+  - Input: valid `(offset_mm, height_mm)` pairs only.
+  - Exclude rows where either coordinate is null, NaN, infinite, or non-numeric.
+    Keep the shot in the overall filtered count and report how many were excluded.
+  - Use an axis-aligned bivariate normal kernel on a fixed grid covering the face.
+  - Start with Silverman's normal-reference bandwidth per axis:
+    `0.9 * min(sample_sd, IQR / 1.349) * n**(-1/5)`.
+  - v1 defaults: 2 mm minimum bandwidth, 8 mm maximum bandwidth, and a grid of
+    roughly 1 mm cells (final grid resolution may be adapted to canvas size).
+    Clamp the calculated bandwidth to that range so identical points do not create
+    a spike and tiny spreads do not create an enormous smear. Document these as
+    display defaults, not statistically optimal tuning for every bag.
+  - **Small-sample policy:** `n = 1` shows only the point. `n = 2…4` shows raw
+    points plus a provisional KDE labelled “few shots”; `n >= 5` enables the normal
+    heatmap default. This mirrors the existing gapping research's useful five-shot
+    review threshold without treating five shots as statistically definitive.
+    Users can still choose `Heatmap + shots` for two to four points.
+  - **Colour scale:** v1 uses per-selection relative density, normalized to the
+    current grid maximum, with a sequential light-to-dark blue legend labelled
+    “Lower density → higher density (relative to this view)”. It is not a probability,
+    percentage, or cross-filter absolute count. If absolute comparison across date
+    ranges becomes a requirement, add a separate fixed-scale control later rather
+    than silently changing the v1 legend.
+  - Clip the rendered density to the face path. Points outside the schematic face
+    boundary must remain visible or be counted in an “outside schematic bounds”
+    note rather than silently disappearing.
+
+  KDE reference: <https://statsmodels.org/devel/generated/statsmodels.nonparametric.bandwidths.bw_silverman.html>
+  (formula reference only; do **not** add statsmodels). NumPy/pandas are already
+  available for preparation if useful, but the browser renderer can also evaluate
+  the small grid with plain JavaScript. No SciPy dependency is needed.
+
+  ### Canvas rendering pipeline and presentation details
+
+  1. Measure the canvas CSS box and use `ResizeObserver` to redraw on layout changes.
+  2. Scale the backing store by `window.devicePixelRatio || 1`, then scale the
+     context by the same ratio so drawing remains in CSS pixels and looks sharp on
+     high-DPI screens (<https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio>).
+  3. Compute one equal-x/y scale and centre the schematic face; do not independently
+     stretch x and y to fill the panel.
+  4. Draw the face base and outline. Build `new Path2D(facePathString)` and use
+     `ctx.save(); ctx.clip(facePath); ...; ctx.restore()` for density.
+  5. Evaluate the Gaussian density on an offscreen low-resolution canvas/grid.
+     Colour each cell by `density / maxDensity`, then scale it onto the main canvas
+     with `imageSmoothingEnabled = true` for a continuous heatmap
+     (<https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/imageSmoothingEnabled>).
+     Keep the numeric KDE calculation separate from browser interpolation so tests
+     do not depend on Canvas smoothing behaviour.
+  6. Restore the unclipped context before drawing the outline, centre crosshair,
+     direction labels, and optional raw points. Raw points outside the schematic
+     boundary remain visible in a padded margin and are counted in the payload.
+  7. Use a sequential blue palette (not red/green), a visible legend, direct
+     heel/toe/high/low labels, and high-contrast outlines. Do not rely on colour
+     alone: the summary and semantic shot list provide the numeric alternative.
+     Accessibility guidance:
+     <https://designsystem.gov.scot/guidance/maps/using-colour-in-maps> and
+     <https://accessibility.arizona.edu/documents-media/data-visualizations>.
+
+  v1 controls:
+
+  - Three-state mode: `Heatmap`, `Heatmap + shots`, `Shots only`, with the
+    small-sample behaviour above.
+  - Automatic bandwidth; no smoothing slider in v1.
+  - Relative-density legend with low/high ends and current scale behaviour stated.
+  - Optional PNG export is **not required for v1**. The chosen renderer can support
+    it later with `canvas.toBlob()` without another dependency, but export needs its
+    own filename/caption and accessibility review
+    (<https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/toBlob>).
+
+  ### Summary and states
+
+  Show at least:
+
+  - Filtered shot count.
+  - Usable impact-point count and excluded-impact count when different.
+  - Included session count and actual date range.
+  - Mean offset and mean height in mm, labelled toe/heel and high/low directionally.
+  - Standard deviation of offset and height in mm.
+  - Mean radial distance from face centre in mm, calculated as
+    `mean(sqrt(offset_mm**2 + height_mm**2))`.
+
+  Handle these cases explicitly:
+
+  1. No shots match the filters: reuse the app's helpful empty-state pattern.
+  2. Shots exist but no valid impact pair: explain that impact data is unavailable.
+  3. One valid point: show the point and summary; no KDE.
+  4. Very small samples: show raw points and avoid presenting a smooth density as
+     a reliable estimate.
+  5. Unknown/putter club without an agreed outline: show a clear unsupported-face
+     state rather than substituting the wrong club shape.
+
+  ### Page composition and interactions
+
+  Suggested desktop layout, collapsing to one column on narrow screens:
+
+  1. Page title “Club-face impact” and one-sentence explanation.
+  2. Shared all/latest/date toolbar plus a club `<select>` in canonical bag order.
+  3. Summary cards: shots, usable impact points, sessions, mean radial miss (mm).
+  4. Main panel with mode buttons, responsive face canvas, and relative-density
+     legend. Put heel/toe and high/low labels around the face, not only in a table.
+  5. Strike summary table: mean offset/height, their sample standard deviations,
+     mean radial distance, valid/excluded counts, and actual included date range.
+  6. “Shots in this view” semantic table/list with date, time, offset, height, and
+     carry. Each row links to `/report/<report_id>` or calls the existing
+     `openShotPanel(shot_id, report_id)` flow. This list is the keyboard and
+     screen-reader alternative to the visual canvas; do not create hundreds of
+     invisible focusable canvas proxies for v1.
+  7. Caption explaining relative density, schematic geometry, face-on orientation,
+     units, and the distinction between TrackMan face centre and a generic outline.
+
+  Interaction behaviour:
+
+  - Changing club or scope reloads the page with preserved query parameters; the
+    page and `/api/impact` then use exactly the same prepared payload.
+  - Pointer hit-testing uses the same mm-to-canvas transform as drawing. A point
+    click opens the existing shot sidebar; nearby points use a deterministic
+    nearest-point threshold rather than arbitrary DOM overlays.
+  - The canvas itself is visual (`aria-hidden="true"`); the semantic shot list is
+    keyboard accessible. If canvas keyboard navigation is added later, use a
+    roving focus model and visible focus ring rather than making the bitmap alone
+    interactive.
+  - Mode changes redraw locally without refetching. Club/scope changes fetch or
+    reload fresh data. Show loading and request-error states without leaving a
+    stale club's heatmap visible under a new selection.
+  - Payload points should carry `shot_id`, `report_id`, `session_date`, `shot_time`,
+    `club`, `handedness`, `offset_mm`, `height_mm`, and `carry_yd`; cap or paginate
+    the semantic list for very large scopes while keeping aggregate counts exact.
+  - Suggested payload envelope: `{club, clubs, family, face_available, mode_default,
+    points, summary, counts, date_range, bandwidth_mm, color_scale}`. All numeric
+    values must be finite or `null`; never emit NaN/Infinity into Jinja JSON.
+
+  ### Tests and acceptance criteria
+
+  Add `tests/test_impact.py` for pure preparation/statistics and extend
+  `tests/test_pages.py` for routing and filter behaviour. Use existing
+  `sample_report`, `loaded_client`, and `Store` fixtures where practical.
+
+  Required tests:
+
+  - Metres to millimetres conversion and `(0, 0)` centre.
+  - Positive offset = toe and positive height = high; Canvas y inversion is tested
+    at the payload/renderer boundary where practical.
+  - Null, NaN, infinite, and non-numeric impact pairs are excluded without dropping
+    the rest of the shot row.
+  - Empty input, one point, two points, zero spread, and constant coordinates do
+    not produce NaN/Inf payload values or a division-by-zero bandwidth.
+  - KDE grid is deterministic, finite, non-negative, and has a defined colour
+    normalization when all densities are zero.
+  - Family selection for driver, wood, hybrid, iron, wedge, putter, and unknown.
+  - Mean radial distance uses both axes.
+  - `/impact` returns 200 for an empty database and for the loaded fixture.
+  - `scope=latest`, `club`, `from`, `to`, and legacy `since` reach the same filtered
+    data as the other scoped pages.
+  - Reversed date ranges return 400, matching existing pages.
+  - Hidden shots do not appear in impact points or summary counts.
+  - Club order follows `sort_clubs()`.
+  - Page includes the Impact navigation link and the renderer runs after its
+    definition (avoid the existing inline-script ordering regression pattern).
+  - JSON embedded in Jinja remains JSON-safe and cannot emit NaN/Infinity tokens.
+  - `/api/impact` returns the same counts/points as the page payload and documents
+    all shared filters in OpenAPI.
+  - `/static/impact.js` and the face-path asset return 200 from the app factory;
+    static mounting occurs before the `/{report_id}` catch-all.
+  - Wheel inspection and a container smoke test prove static assets are packaged;
+    a source-only TestClient pass is not sufficient.
+  - One-, two-, four-, and five-point mode defaults follow the stated policy;
+    zero-density and identical-point grids never divide by zero.
+  - Right-handed heel-left/toe-right and high-top/low-bottom transforms are exact;
+    stored values are not mutated by display transforms.
+  - Points outside the schematic outline are counted and remain inspectable.
+  - The semantic shot list contains report/shot identifiers and remains usable
+    without pointer interaction; canvas has a text alternative.
+
+  Browser smoke checks during implementation:
+
+  - Driver, wood/hybrid, and iron/wedge faces render at desktop and narrow widths.
+  - Density is clipped to each outline and axes remain undistorted.
+  - Changing club/date/scope redraws the map and summary together.
+  - Raw points, missing-data states, colour legend, and face labels remain legible.
+  - No network asset is required after the app and static files are loaded.
+  - Resize the window and test high-DPI rendering; the face and points stay aligned.
+  - Keyboard through every filter, mode, and shot-list action; screen-reader output
+    includes the summary and shot details rather than only “canvas”.
+  - Test a large all-time scope for reasonable render time and a capped/paginated
+    shot list without truncating aggregate counts.
+
+  ### Sources for rendering research
+
+  - Canvas clipping:
+    <https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/clip>
+  - SVG clipping alternative:
+    <https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/clipPath>
+  - KDE/bandwidth formula:
+    <https://statsmodels.org/devel/generated/statsmodels.nonparametric.bandwidths.bw_silverman.html>
+  - Plotly.js 2.35.2 remains the current chart renderer, but is not the recommended
+    renderer for this arbitrarily shaped overlay.
+  - TrackMan's individual-point vs group-heatmap behaviour:
+    <https://www.youtube.com/watch?v=PdYGQ2jIHdk>
+  - FastAPI static mounts: <https://fastapi.tiangolo.com/tutorial/static-files/>
+  - High-DPI Canvas:
+    <https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio>
+  - SVG path data in Canvas `Path2D` and smoothing:
+    <https://html.spec.whatwg.org/multipage/canvas.html>
+  - Hatchling package-data rules:
+    <https://hatch.pypa.io/latest/config/build.html>
+
+  ### Touch points
+
+  `src/shotledger/impact.py` (new), `src/shotledger/api.py`,
+  `src/shotledger/web/pages.py`, `src/shotledger/web/templates/impact.html.jinja`
+  (new), `src/shotledger/web/templates/base.html.jinja`,
+  `src/shotledger/web/static/` (new renderer and face assets), `pyproject.toml`
+  (only the required Hatchling package-data rule), `README.md`,
+  `tests/test_impact.py` (new), `tests/test_api.py`, and `tests/test_pages.py`.
+  No changes should be needed in `parser.py`, `store.py`, `columns.py`, or the
+  SQLite schema for v1.
+
+  Structural position: **independent of items 4, 6, 7, 8, and 10**. Reuse completed
+  items 1 and 3. It can be scheduled after item 4 or as a standalone feature; do
+  not couple it to the Trends/chat work, the dispersion-map layout decision, or
+  the well-struck gapping analysis.
+
 ## Nice to have
 
 - **Name-keyed club colors.** `_club_palette`/`_club_hue` key off the club's
@@ -995,9 +1609,30 @@ Execution order with reasoning at the bottom.
 3. **Implement item 6** — build the pooled, improvement-focused Trends page.
 4. **Implement item 7** — add the data-grounded chat assistant last, using the
    settled statistics, filters, and trend machinery.
+5. **Implement item 9** — build the club-face impact heatmap using the completed
+   step-by-step design, including page/API, static assets, and packaged-container
+   verification.
+6. **Implement item 10** — build the separate well-struck gapping analysis after
+   resolving the owner's 50° wedge club-speed range. It can be developed
+   independently of the existing chart redesigns and must leave those views
+   unchanged.
 
-Items 1, 2, 3, and 5 are complete. The remaining nice-to-have items can be scheduled
-independently, except chat history/streaming, which depend on item 7.
+## Done and remaining
+
+**Done:** items 1, 2, 3, and 5; the Middle 60 terminology work; bounded date
+filters and validation; OpenAPI filter documentation; regression tests; and the
+isolated 120-shot sample database.
+
+**Left:** item 4 (carry-distance visualization), item 6 (Trends redesign), item 7
+(data-aware chat), the item 8 design decision, item 9 (club-face impact heatmap),
+and item 10 (well-struck gapping; research complete, implementation pending the
+50° wedge speed range). Nice-to-have work remaining is
+name-keyed club colors, chat history/streaming (after item 7), and a calendar heat
+strip (after item 6). Full pytest and live-server verification are still pending
+because this sandbox lacks the runtime dependencies.
+
+The remaining nice-to-have items can be scheduled independently, except chat
+history/streaming, which depend on item 7.
 
 Decision gates still to settle:
 - Item 6: numpy-only statistics vs a new scipy dependency, and one consistent
@@ -1005,3 +1640,10 @@ Decision gates still to settle:
 - Item 7: verify the local endpoint's tool-calling support before building the loop.
 - Item 8: accept the current equal-scale horizontal design or specify the original
   decoupled vertical-corridor behavior.
+- Item 9: design decisions are settled (five-shot normal heatmap threshold,
+  per-view relative density, face-on heel-left/toe-right for a right-handed player).
+  Implementation still must verify Hatchling static-file packaging and browser
+  rendering in the container; `uv` was unavailable during research.
+- Item 10: obtain the owner's estimated 50° wedge club-speed range; until then,
+  either omit that club from qualification with an explicit explanation or show
+  it as unavailable rather than guessing a range.
