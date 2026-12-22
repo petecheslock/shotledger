@@ -173,7 +173,8 @@ def test_rescrape_migrates_blank_keys_before_replacing_raw(tmp_path, sample_repo
     store.upsert_report(REPORT_ID)
     strokes = previous['StrokeGroups'][0]['Strokes']
     removed, hidden, removed_hidden = [stroke['Id'] for stroke in strokes[:3]]
-    store.append_shots([{'report_id': '', 'shot_id': sid} for sid in (removed, 'other')])
+    store.append_shots([{'report_id': '', 'shot_id': sid, 'club_speed_mph': 90.0}
+                        for sid in (removed, 'other')])
     store.hide_shots('', [hidden, removed_hidden, 'other-hide'])
     del strokes[2], strokes[0]
     if incoming_has_id:
@@ -230,6 +231,17 @@ def test_ingest_is_idempotent(tmp_path, sample_report):
     ingest(url, data_dir=tmp_path, api_url=API, post=make_post(sample_report))
     from shotledger.store import Store
     assert len(Store(tmp_path / "shotledger.db").load_shots()) == 40
+
+
+def test_ingest_skips_missing_speed_but_preserves_raw_report(tmp_path, sample_report):
+    sample_report = copy.deepcopy(sample_report)
+    skipped = sample_report["StrokeGroups"][0]["Strokes"][0]["Id"]
+    sample_report["StrokeGroups"][0]["Strokes"][0]["Measurement"].pop("ClubSpeed")
+    result = ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    assert result.shot_count == 39
+    assert skipped not in set(store.load_shots()["shot_id"])
+    assert json.loads((tmp_path / "raw" / f"{REPORT_ID}.json").read_text()) == sample_report
 
 
 def test_ingest_archives_raw_json_to_archive_dir(tmp_path, sample_report):

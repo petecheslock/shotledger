@@ -78,6 +78,8 @@ def _report(carry, carry_side, total, total_side):
                 "Measurement": {
                     "Carry": carry, "CarrySide": carry_side,
                     "Total": total, "TotalSide": total_side,
+                    "ClubSpeed": 34.0,
+                    "ImpactOffset": 0.0, "ImpactHeight": 0.0,
                 },
             }],
         }],

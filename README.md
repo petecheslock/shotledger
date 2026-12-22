@@ -86,6 +86,17 @@ hidden for that report with its full data, so you can **Unhide** any of them lat
 You can also hide straight from the dispersion map: **click any shot dot** to open a
 sidebar with its full details and a Hide button.
 
+### Import requirements
+
+Shots without a finite club speed are skipped when reports are imported or written,
+including scrapes, direct appends, raw-database rebuilds, and restores from the raw
+archive. This applies to
+missing, NaN, infinite, and non-numeric `ClubSpeed` values. Other optional fields,
+including impact coordinates and smash factor, may still be missing. The verbatim
+raw report is retained for inspection, but skipped shots do not enter ShotLedger's
+shot table or its statistics. Rebuild an existing database with **Rebuild database**
+to apply the rule to previously imported reports that still have archived raw JSON.
+
 Local-only by design: binds 127.0.0.1 and has no auth — don't expose it on your network.
 
 ### Developing with auto-reload

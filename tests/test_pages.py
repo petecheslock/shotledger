@@ -473,12 +473,12 @@ def sparse_session_client(tmp_path):
     """
     store = Store(tmp_path / "shotledger.db")
     rows = [
-        {"club": "7 Iron", "session_date": "2026-11-01",
+        {"club": "7 Iron", "session_date": "2026-11-01", "club_speed_mph": 90.0,
          "carry_yd": 150.0, "carry_side_yd": 2.0},
-        {"club": "7 Iron", "session_date": "2026-11-01",
+        {"club": "7 Iron", "session_date": "2026-11-01", "club_speed_mph": 90.0,
          "carry_yd": 155.0, "carry_side_yd": -3.0},
         # the lone shot that makes a robust sigma undefined
-        {"club": "7 Iron", "session_date": "2026-11-08",
+        {"club": "7 Iron", "session_date": "2026-11-08", "club_speed_mph": 90.0,
          "carry_yd": 152.0, "carry_side_yd": 1.0},
     ]
     for i, row in enumerate(rows):
@@ -516,7 +516,8 @@ def test_missing_measurements_keep_shot_and_render_dash_on_each_page(tmp_path):
     store = Store(tmp_path / 'shotledger.db')
     store.upsert_report('contact')
     store.append_shots([{'club': 'PW', 'session_date': '2026-12-01', 'report_id': 'contact',
-                         'shot_id': 'one', 'impact_height': 0.001, 'impact_offset': 0.0}])
+                         'shot_id': 'one', 'club_speed_mph': 75.0,
+                         'impact_height': 0.001, 'impact_offset': 0.0}])
     c = TestClient(create_app(tmp_path))
     for path in ('/', '/dispersion', '/trends', '/club/PW', '/report/contact', '/shots'):
         resp = c.get(path)

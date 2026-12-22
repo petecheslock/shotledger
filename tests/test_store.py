@@ -119,16 +119,31 @@ def test_store_load_shots_returns_dataframe_with_numeric_dtypes(store):
     assert str(df["carry_yd"].dtype).startswith("float")
 
 
-def test_append_never_stores_nan(store):
-    """A NaN club speed (what "nan" measures become) must be written as NULL."""
-    store.append_shots([shot("a", club_speed=float("nan"))])
-    with sqlite3.connect(store.db_path) as conn:
-        assert conn.execute("SELECT club_speed_mph FROM shots").fetchone()[0] is None
-    assert store.load_shots().iloc[0]["club_speed_mph"] != 0.0
+@pytest.mark.parametrize("bad_speed", [None, float("nan"), float("inf"), "invalid"])
+def test_append_skips_missing_club_speed(store, bad_speed):
+    """The storage chokepoint also enforces the import contract."""
+    store.append_shots([shot("a", club_speed=bad_speed), shot("b", club_speed=90.0)])
+    assert list(store.load_shots()["shot_id"]) == ["b"]
+    assert store.load_shots().iloc[0]["club_speed_mph"] == 90.0
 
 
-def test_rebuild_cleans_nan_from_raw_json(tmp_path, sample_report):
-    """A club speed of NaN must never reach the database, even on rebuild."""
+def test_unhide_does_not_restore_shot_with_missing_speed(store, sample_report, raw_dir):
+    rid = sample_report["Id"]
+    rows = fixture_rows(sample_report)
+    seed(store, rows, rid)
+    sid = rows[0]["shot_id"]
+    store.hide_shots(rid, [sid])
+    payload = json.loads((raw_dir / f"{rid}.json").read_text())
+    first = payload["StrokeGroups"][0]["Strokes"][0]
+    first["Measurement"].pop("ClubSpeed")
+    (raw_dir / f"{rid}.json").write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="not found"):
+        store.unhide_shots(rid, [sid], raw_dir.parent)
+    assert store.visible_shot_count(rid) == len(rows) - 1
+
+
+def test_rebuild_skips_nan_club_speed(tmp_path, sample_report):
+    """A club speed of NaN causes the shot to be skipped on rebuild."""
     raw = tmp_path / "raw"
     raw.mkdir()
     report = json.loads(json.dumps(sample_report))  # deep copy: NaN as float survives
@@ -139,11 +154,11 @@ def test_rebuild_cleans_nan_from_raw_json(tmp_path, sample_report):
     store = Store(tmp_path / "shotledger.db")
     store.upsert_report(report["Id"], session_date="2026-12-01", ball_type="Premium",
                         altitude=0.0, temperature=25.0, shot_count=40)
-    store.rebuild_from_raw(raw)
+    assert store.rebuild_from_raw(raw) == 39
     with sqlite3.connect(store.db_path) as conn:
         speeds = dict(conn.execute("SELECT shot_id, club_speed_mph FROM shots"))
-    assert speeds[first_id] is None            # the NaN shot becomes NULL
-    assert all(v is None or v > 0 for v in speeds.values())  # nothing stored as 0.0
+    assert first_id not in speeds
+    assert all(v is not None and v > 0 for v in speeds.values())
 
 
 def test_old_database_is_migrated_in_place(tmp_path):

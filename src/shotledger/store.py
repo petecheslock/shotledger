@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from .parser import parse_report, parse_snapshot, SHOT_COLUMNS
+from .units import finite_number
 from .urlutil import live_share_url
 
 _SCHEMA = """
@@ -151,6 +152,12 @@ class Store:
 
     @staticmethod
     def _write_rows(conn, rows):
+        # Enforce the import contract at the storage chokepoint as well as in
+        # the parser. This covers direct append callers and every snapshot path.
+        rows = [row for row in rows
+                if finite_number(row.get("club_speed_mph")) is not None]
+        if not rows:
+            return
         placeholders = ", ".join("?" * len(SHOT_COLUMNS))
         cols = ", ".join(SHOT_COLUMNS)
         update_clause = ", ".join(f"{c}=excluded.{c}" for c in SHOT_COLUMNS

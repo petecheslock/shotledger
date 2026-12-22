@@ -25,9 +25,11 @@ def pretty_club(name: str) -> str:
 
 
 def parse_report(payload: dict, ball_type=None, altitude=None, temperature=None) -> list[dict]:
-    """Flatten a report payload into one dict per shot.
+    """Flatten a report payload into one dict per importable shot.
 
-    Malformed shots are skipped rather than raising.
+    Malformed shots and shots without a finite club speed are skipped rather
+    than raising. The original payload is still archived separately by ingest;
+    skipped shots therefore remain available there, but not in ShotLedger stats.
     """
     report_id = payload.get("Id") or ""
     hidden = set((payload.get("Settings") or {}).get("HiddenShots") or [])
@@ -44,7 +46,7 @@ def parse_report(payload: dict, ball_type=None, altitude=None, temperature=None)
 
 
 def parse_snapshot(payload, **settings):
-    """Validate a report before using it to replace previously stored shots."""
+    """Validate a report before replacing shots; allow an intentional empty import."""
     groups = payload.get("StrokeGroups")
     if not isinstance(groups, list) or not groups or any(
         not isinstance(group, dict) or not isinstance(group.get("Strokes"), list)
@@ -54,8 +56,13 @@ def parse_snapshot(payload, **settings):
     rows = parse_report(payload, **settings)
     if not rows:
         hidden = set((payload.get("Settings") or {}).get("HiddenShots") or [])
-        if any(not isinstance(s, dict) or s.get("Id") not in hidden
-               for group in groups for s in group["Strokes"]):
+        visible = [s for group in groups for s in group["Strokes"]
+                   if isinstance(s, dict) and s.get("Id") not in hidden]
+        # Missing club speed is an intentional empty import, not a corrupt
+        # snapshot. Other unusable/empty snapshots retain the old validation.
+        if visible and not all(not isinstance(s.get("Measurement"), dict) or
+                               _round(s["Measurement"].get("ClubSpeed"),
+                                      2, MPS_TO_MPH) is None for s in visible):
             raise ValueError("Report snapshot contained no usable shots.")
     return rows
 
@@ -70,6 +77,12 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
     if not isinstance(m, dict):
         m = {}
     carry = finite_number(m.get("Carry"))
+    club_speed = _round(m.get("ClubSpeed"), 2, MPS_TO_MPH)
+    # Club speed is required for every imported shot. In particular, do not let
+    # a missing/invalid value become a zero or an apparently complete shot in
+    # the database; the verbatim raw JSON remains available for inspection.
+    if club_speed is None:
+        return None
     offset, height = _impact_pair(m)
     if offset is None or height is None:
         fallback = _impact_pair(stroke.get("ImpactLocation"))
@@ -98,7 +111,7 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
         "total_yd": to_yd(total),
         "carry_side_yd": to_yd(m.get("CarrySide")) if anchor is not None else None,
         "total_side_yd": to_yd(m.get("TotalSide")) if anchor is not None else None,
-        "club_speed_mph": _round(m.get("ClubSpeed"), 2, MPS_TO_MPH),
+        "club_speed_mph": club_speed,
         "ball_speed_mph": _round(m.get("BallSpeed"), 2, MPS_TO_MPH),
         "spin_rate_rpm": _round(m.get("SpinRate"), 1),
         "launch_angle": _round(m.get("LaunchAngle"), 2),

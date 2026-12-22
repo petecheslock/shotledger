@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from shotledger.parser import parse_report
+from shotledger.parser import parse_report, parse_snapshot
 
 
 def test_parse_report_produces_one_row_per_shot(sample_report):
@@ -83,18 +83,30 @@ def _with_club_speed(sample_report, value):
     return parse_report(report, ball_type=None, altitude=None, temperature=None)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), "nan", "NaN", "", "  ", "n/a"])
-def test_parse_report_nulls_unusable_club_speed(sample_report, bad):
-    """A NaN/empty club speed must become None, never a value or a dropped shot."""
+@pytest.mark.parametrize("bad", [None, float("nan"), "nan", "NaN", "", "  ", "n/a", float("inf"), False])
+def test_parse_report_skips_unusable_club_speed(sample_report, bad):
+    """A shot without a finite club speed is not imported."""
     shots = _with_club_speed(sample_report, bad)
-    assert len(shots) == 40  # the shot is kept; only its speed is dropped
-    assert shots[0]["club_speed_mph"] is None
-    # other shots keep their speeds
-    assert all(s["club_speed_mph"] is not None for s in shots[1:])
+    assert len(shots) == 39
+    assert shots[0]["club_speed_mph"] is not None
+    # The remaining shots keep their speeds.
+    assert all(s["club_speed_mph"] is not None for s in shots)
+
+
+def test_snapshot_with_only_missing_speed_is_a_valid_empty_import(sample_report):
+    report = copy.deepcopy(sample_report)
+    for group in report["StrokeGroups"]:
+        for stroke in group["Strokes"]:
+            stroke["Measurement"].pop("ClubSpeed", None)
+    assert parse_snapshot(report) == []
 
 
 def _parse_one(**stroke):
-    return parse_report({"StrokeGroups": [{"Strokes": [{"Id": "s", **stroke}]}]})
+    measurement = dict(stroke.get("Measurement") or {})
+    measurement.setdefault("ClubSpeed", 34.0)
+    return parse_report({"StrokeGroups": [{"Strokes": [{
+        "Id": "s", **stroke, "Measurement": measurement,
+    }]}]})
 
 
 @pytest.mark.parametrize("carry", [None, "n/a", float("inf"), False])
@@ -129,7 +141,7 @@ def test_contact_with_total_but_no_carry_uses_total_as_distance_anchor():
 
 @pytest.mark.parametrize(("field", "value", "column"), [
     ("SpinRate", "bad", "spin_rate_rpm"), ("BallSpeed", {}, "ball_speed_mph"),
-    ("ClubSpeed", "Infinity", "club_speed_mph"), ("TeePosition", 5, "tee_position_x"),
+    ("TeePosition", 5, "tee_position_x"),
     ("TeePosition", [0, [], 2], "tee_position_y"), ("MaxHeight", False, "max_height_yd"),
     ("Total", "unknown", "total_yd"), ("BallSpeedDifference", 1e308, "ball_speed_diff_mph"),
 ])

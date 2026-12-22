@@ -19,6 +19,13 @@ tidy grid, so it exercises the paths a uniform fixture misses:
 * a long gap between sessions, so calendar-time axes cannot assume even spacing
 * clubs appearing in only some sessions, leaving holes in per-session history
 * a few shots with missing impact data, like the ~6% missing in the real data
+* a second report on one practice date, so history is grouped by date rather
+  than by report ID
+* an extreme but finite shot, retained to exercise outlier and JSON-safety paths
+
+The values are synthetic; the real raw reports are not copied into the fixture.
+See ``docs/plans/2026-12-22-fixture-research.md`` for the data-derived shape and
+privacy recommendations.
 """
 
 import argparse
@@ -49,6 +56,8 @@ SESSIONS = [
     ("2026-08-02", ["Driver", "3 Wood"], 6),
     ("2026-09-15", ["7 Iron", "8 Iron", "Pitching Wedge"], 10),
     ("2026-10-01", ["50 Wedge"], 1),                    # one-shot session
+    ("2026-10-13", ["7 Iron", "Driver"], 4),            # first of two reports
+    ("2026-10-13", ["8 Iron", "50 Wedge"], 3),          # second report, same date
     ("2026-11-12", ["7 Iron", "5 Iron", "8 Iron", "Driver"], 9),
     ("2026-12-03", ["7 Iron", "Pitching Wedge", "50 Wedge"], 7),
 ]
@@ -89,7 +98,23 @@ def build(data_dir: Path, seed: int = 20261222) -> int:
                 })
         store.append_shots(rows)
         total += len(rows)
-    return total
+    # Keep an extreme but finite observation: it exercises outlier handling and
+    # must not be silently removed by a fixture or by a generic carry filter.
+    store.append_shots([{
+        "report_id": "00000000-0000-4000-8000-000000000000",
+        "shot_id": "synthetic-extreme-shot",
+        "session_date": "2026-01-10",
+        "shot_time": "23:59:00",
+        "club": "Driver",
+        "carry_yd": 44.8,
+        "carry_side_yd": 1.0,
+        "club_speed_mph": 69.5,
+        "smash_factor": 1.1,
+        "impact_height": -0.002,
+        "impact_offset": -0.002,
+        "handedness": "Right",
+    }])
+    return total + 1
 
 
 def main():
