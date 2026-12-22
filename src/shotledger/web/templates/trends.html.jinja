@@ -2,12 +2,12 @@
 {% block title %}Trends — ShotLedger{% endblock %}
 {% block content %}
 <div class="toolbar">
-  <b>Sessions stored: {{ sessions }}</b>
+  <b>Practice dates in scope: {{ sessions }}</b>
   {% set page = "/trends" %}{% set keep = {"scope": "all"} %}{% include "_scope_toolbar.html.jinja" %}
-  {% if sessions < 2 %}<span class="muted">— scrape a second session to see movement over time</span>{% endif %}
+  {% if sessions < 2 %}<span class="muted">— two practice dates are needed to show change</span>{% endif %}
 </div>
 {% if carry_fig %}
-<div class="panel"><h2>Average carry per session</h2><div id="carry-fig"></div></div>
+<div class="panel"><h2>Mean carry by practice date</h2><div id="carry-fig"></div></div>
 <div class="panel"><h2>Directional bias (negative = left)</h2><div id="bias-fig"></div></div>
 <div class="panel"><h2>Dispersion size (side σ, lower = tighter)</h2><div id="spread-fig"></div></div>
 {% else %}

@@ -1,5 +1,10 @@
 # Roadmap deep analysis — 2026-12-22
 
+Historical audit of the private archive. For current priorities, see the
+[implementation review](2026-12-22-implementation-review.md). In particular,
+the yield table in §1 used an 8 mm **box**, not the proposed 16 mm radius;
+§2's individual-shot bootstrap and §7f's shared confidence threshold are superseded.
+
 Review of the open TODO.md items (4, 6, 7, 8, 9, 10) against external research and
 against the actual contents of `data/shotledger.db` (425 shots, 20 sessions,
 2025-10-17 → 2026-12-18).

@@ -6,8 +6,8 @@
   {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% elif since %}{% set rng = rng + "&since=" + since %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
   {% set has_range = date_from or date_to or since or "" %}
   {% set club_rng = "" %}{% if club_filter %}{% set club_rng = "&club=" + (club_filter | urlencode) %}{% endif %}
-  <a href="/dispersion?scope=all{{ rng }}{{ club_rng }}" class="active">All sessions</a>
-  {% if not has_range %}<a href="/dispersion?scope=latest{{ club_rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>{% endif %}
+  <a href="/dispersion?scope=all{{ rng }}{{ club_rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
+  {% if not has_range %}<a href="/dispersion?scope=latest{{ club_rng }}" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
   {% set page = "/dispersion" %}{% set keep = {"scope": "all" if has_range else scope} %}
   {% include "_scope_toolbar.html.jinja" %}
 </div>
@@ -28,12 +28,13 @@
 <div class="panel" style="overflow-x:auto">
   <h2>Dispersion by club</h2>
   <table>
-    <tr><th class="left">Club</th><th>Shots</th><th>Middle (yd)</th><th>Middle robust</th>
+    <tr><th class="left">Club</th><th>Shots</th><th>Measured carry / side</th><th>Mean side (yd)</th><th>Robust mean side</th>
         <th>L/R σ raw</th><th>L/R σ robust</th><th>F/B σ raw</th><th>F/B σ robust</th>
         <th>Typical miss (yd)</th><th>L/R σ % of carry</th></tr>
     {% for row in stats %}
     <tr>
       <td class="left">{{ row.club }}</td><td>{{ row.shots }}</td>
+      <td>{{ row.carry_shots }} / {{ row.side_shots }}</td>
       <td>{{ row.middle_side }}</td><td>{{ row.middle_side_robust }}</td>
       <td>{{ row.lr_sigma }}</td><td>{{ row.lr_sigma_robust }}</td>
       <td>{{ row.fb_sigma }}</td><td>{{ row.fb_sigma_robust }}</td>
@@ -42,8 +43,8 @@
     </tr>
     {% endfor %}
   </table>
-  <p class="muted">Negative = left / short of target line. “Typical miss” is middle ± 1σ —
-  the band that catches ~68% of shots. Robust excludes your worst few misses.</p>
+  <p class="muted">Negative side = left of the target line. “Typical miss” is mean side ± 1σ.
+  A dash means there are too few measurements for that statistic.</p>
 </div>
 
 <div class="panel" style="overflow-x:auto">
@@ -63,27 +64,23 @@
       <td><b>{{ row.depth_yd }} yd</b></td>
       <td>{{ row.aim_side_yd }}</td><td>{{ row.aim_carry_yd }}</td>
       <td>{{ row.robust_width_yd }} × {{ row.robust_depth_yd }} yd
-          <span class="muted">({{ row.shots_used_robust }} shots)</span></td>
+          <span class="muted">({{ row.robust_side_shots }} side / {{ row.robust_carry_shots }} carry)</span></td>
     </tr>
     {% endfor %}
   </table>
-  <p class="muted">Every edge is a real shot you hit — no distribution assumed. <b>Aim at
-  (side)</b> is the centre of the box, so the box sits around your aim rather than off to
-  one side: aim there and the whole box is an acceptable result. Compare
-  <b>Robust box</b> (your worst shots excluded) with the full box: if the full box is much
-  bigger, one bad shot is stretching your window, not your typical miss. On the course,
-  stand so the <b>width</b> clears the trouble on both sides and the <b>depth</b> tells you
-  whether the front bunker or the back of the green is the real threat.</p>
+  <p class="muted">Each edge is an observed extreme on that axis. The robust box
+  trims extreme values separately for side and carry; its two counts can differ.
+  The table uses all measured coordinates. The landing map below uses only shots
+  with both coordinates, so its box and spread may differ from the tables.</p>
 </div>
 
 <div class="panel" style="overflow-x:auto">
-  <h2>Aim zone — the circle to lay over the green</h2>
+  <h2>Aim zone — per-axis spread</h2>
   <table>
     <tr><th class="left">Club</th><th>Shots</th><th>Aim point (yd from target)</th>
         <th>Aim point robust</th><th>Avg carry</th>
-        <th>68% circle radius</th><th>95% circle radius</th>
-        <th>Ellipse 95% (side × length)</th>
-        <th>Worst case from aim</th><th>Worst case from target</th></tr>
+        <th>Wider axis (1σ)</th><th>Wider axis (2σ)</th>
+        <th>2σ semi-axes (side × carry)</th><th>|Side bias| + wider 2σ</th></tr>
     {% for row in aim %}
     <tr>
       <td class="left">{{ row.club }}</td><td>{{ row.shots }}</td>
@@ -91,25 +88,21 @@
       <td>{{ row.avg_carry_yd }}</td>
       <td>{{ row.radius_68 }} yd</td><td><b>{{ row.radius_95 }} yd</b></td>
       <td>{{ row.semi_x_95 }} × {{ row.semi_y_95 }} yd</td>
-      <td>{{ row.worst_case_from_aim_yd }} yd</td>
       <td>{{ row.worst_case_from_target_yd }} yd</td>
     </tr>
     {% endfor %}
   </table>
-  <p class="muted">How to use it on the course: pick your <b>aim point</b> (your pattern
-  center, not the pin), then imagine a circle of the <b>95% radius</b> around where that
-  aim lands. If water/bunker sits inside the circle, move your aim until the whole circle
-  misses it. <b>Worst case from aim</b> = how far a bad shot can finish from where you
-  pointed (2σ). <b>Worst case from target</b> adds your bias (|bias| + 2σ) and is the
-  number to check against trouble that guards the pin itself.</p>
+  <p class="muted">The ellipses summarize measured spread in two directions. They do not
+  predict the percentage of shots inside them or the furthest a future miss can finish.</p>
 </div>
 
 <div class="panel">
   <h2>Where your shots actually land</h2>
+  {% if landing and landing.clubs %}
   <div class="tabrow" id="landing-zones" title="Toggle the dispersion circles; the club buttons (or a legend click) toggle one club.">
-    <span class="muted" style="font-size:.8rem;align-self:center">Circles:</span>
-    <button data-zone="68">68%</button>
-    <button data-zone="95">95%</button>
+    <span class="muted" style="font-size:.8rem;align-self:center">Per-axis spread:</span>
+    <button data-zone="68">1σ</button>
+    <button data-zone="95">2σ</button>
   </div>
   <div class="tabrow" id="landing-clubs" title="Pick one club; its pattern rides the shared sample green."
        {% if landing.clubs | length <= 1 %}style="display:none"{% endif %}>
@@ -123,52 +116,54 @@
   green oval is an average US putting surface (~5,400 sq ft — 25 yd wide × 28 yd deep, from USGA
   mapping data), the lighter ring is the fringe, and the pale corridor running down is a 30-yd-wide
   fairway behind it. Your pattern is drawn as if aimed at its own pin: the flag and X mark your
-  center of pattern (aim there), the teal box is your aim window, and the circles are your 68%/95%
-  dispersion. A 68% ellipse wider than the green means most shots with that club miss the putting
-  surface side-to-side; if a circle runs off the edge of the map, the yard numbers in the tables
+  center of pattern, the teal box is your observed aim window, and the ellipses show per-axis
+  spread. If an ellipse runs off the edge of the map, the yard numbers in the tables
   above are still the full story. The y numbers are relative to that club's own average — below 0
   is short, above is long — so every club lands on the same green and switching clubs never moves
   the map. Click any dot for the full shot card.</p>
+  {% else %}<p class="muted">No shots with both carry and side measurements in this selection.</p>{% endif %}
 </div>
 
 <div class="panel">
-  <h2>Am I improving? (summary)</h2>
+  <h2>Observed spread by practice period</h2>
   <table>
-    <tr><th class="left">Club</th><th>L/R σ early</th><th>L/R σ latest</th><th>Verdict</th>
-        <th>F/B σ early</th><th>F/B σ latest</th>
-        <th>Bias early</th><th>Bias latest</th><th>Sessions</th></tr>
+    <tr><th class="left">Club</th><th>L/R σ early</th><th>L/R σ later</th><th>Change (yd)</th>
+        <th>F/B σ early</th><th>F/B σ later</th>
+        <th>Bias early</th><th>Bias later</th><th>Early shots / dates</th><th>Later shots / dates</th></tr>
     {% for row in summary %}
     <tr><td class="left">{{ row.club }}</td>
         <td>{{ row.lr_sigma_early }}</td><td>{{ row.lr_sigma_late }}</td>
-        <td>{{ row.lr_verdict }}</td>
+        <td>{{ row.lr_change_yd }}</td>
         <td>{{ row.fb_sigma_early }}</td><td>{{ row.fb_sigma_late }}</td>
         <td>{{ row.bias_early }}</td><td>{{ row.bias_late }}</td>
-        <td>{{ row.sessions }}</td></tr>
+        <td>{{ row.early_shots }} / {{ row.early_dates }}</td>
+        <td>{{ row.late_shots }} / {{ row.late_dates }}</td></tr>
     {% endfor %}
   </table>
-  <p class="muted">Early = first half of stored sessions, latest = second half.</p>
+  <p class="muted">Each club’s practice dates in scope are split into earlier and later halves.
+  These are observed changes in mean per-date statistics, not improvement verdicts.</p>
 </div>
 
 {% if rolling_fig %}
 <div class="panel">
   <h2>Overall trend: rolling spread, all clubs</h2>
-  <p class="muted">Each point averages the last 20 shots: typical distance from your own
-  center (yd) shown as % of carry so every club is comparable. Lines drifting down = improving.</p>
+  <p class="muted">Each line shows a club’s rolling distance from its moving centre,
+  expressed as a percentage of rolling carry. Lower values mean a tighter observed pattern.</p>
   <div id="rolling-fig"></div>
 </div>
 {% endif %}
 
 {% if lr_fig %}
-<div class="panel"><h2>Left/right σ (robust) per session</h2><div id="lr-fig"></div></div>
-<div class="panel"><h2>Front/back σ (robust) per session</h2><div id="fb-fig"></div></div>
-<div class="panel"><h2>Distance of pattern center from target (yd, per session)</h2><div id="bias-fig"></div></div>
+<div class="panel"><h2>Left/right σ (robust) by practice date</h2><div id="lr-fig"></div></div>
+<div class="panel"><h2>Front/back σ (robust) by practice date</h2><div id="fb-fig"></div></div>
+<div class="panel"><h2>Distance of pattern center from target (yd, by practice date)</h2><div id="bias-fig"></div></div>
 {% else %}
-<div class="panel"><p class="muted">Scrape a second session to unlock the per-session trend charts.</p></div>
+<div class="panel"><p class="muted">Trend charts need measurements from at least two practice dates.</p></div>
 {% endif %}
 {% endblock %}
 {% block plots %}
 <script>
-  renderClubToggles("landing-fig", "landing-clubs", "landing-zones", {{ landing | tojson }});
+  {% if landing and landing.clubs %}renderClubToggles("landing-fig", "landing-clubs", "landing-zones", {{ landing | tojson }});{% endif %}
   {% if rolling_fig %}renderFig("rolling-fig", {{ rolling_fig | tojson }});{% endif %}
   {% if lr_fig %}
   renderFig("lr-fig", {{ lr_fig | tojson }});

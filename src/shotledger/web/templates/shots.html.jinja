@@ -14,7 +14,7 @@
     {% else %}
     <select name="scope">
       <option value="all" {{ 'selected' if scope == 'all' }}>All sessions</option>
-      <option value="latest" {{ 'selected' if scope == 'latest' }}>Latest session</option>
+      <option value="latest" {{ 'selected' if scope == 'latest' }}>Latest practice date</option>
     </select>
     {% endif %}
     {% include "range_fields.html.jinja" %}

@@ -1,9 +1,15 @@
+import copy
 import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
 from shotledger.ingest import ingest, IngestError
-from conftest import REPORT_ID
+from conftest import ACTIVITY_ID, ACTIVITY_URL, REPORT_ID, SHARE_URL
+from shotledger.archive import build_records
+from shotledger.store import Store
 
 
 def make_post(payload, status=200, calls=None):
@@ -23,6 +29,181 @@ def make_post(payload, status=200, calls=None):
 
 
 API = "http://mock.local/getreport"
+
+
+def test_activity_snapshot_uses_one_id_and_keeps_original_link(tmp_path, sample_report):
+    result = ingest(ACTIVITY_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    assert result.report_id == REPORT_ID
+    assert result.url == ACTIVITY_URL
+    assert list(store.report_metadata()) == [REPORT_ID]
+    assert set(store.load_shots()["report_id"]) == {REPORT_ID}
+    assert (tmp_path / "raw" / f"{REPORT_ID}.json").is_file()
+    sid = store.load_shots().iloc[0]["shot_id"]
+    store.hide_shots(REPORT_ID, [sid])
+    assert store.rebuild_from_raw(tmp_path / "raw") == 39
+    assert store.unhide_shots(REPORT_ID, [sid], tmp_path) == 1
+    assert [(r.report_id, r.url) for r in build_records(store, tmp_path)] == [
+        (REPORT_ID, ACTIVITY_URL)]
+
+
+def test_rebuild_repairs_legacy_split_and_combines_tombstones(tmp_path, sample_report):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / f"{ACTIVITY_ID}.json").write_text(json.dumps(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    store.upsert_report(ACTIVITY_ID, url=ACTIVITY_URL.replace(ACTIVITY_ID, REPORT_ID),
+                        ball_type="Custom")
+    store.set_first_seen_at(ACTIVITY_ID, "2020-01-01")
+    store.upsert_report(REPORT_ID, shot_count=40)
+    first, second = sample_report["StrokeGroups"][0]["Strokes"][:2]
+    store.hide_shots(ACTIVITY_ID, [first["Id"]])
+    store.hide_shots(REPORT_ID, [second["Id"]])
+    for _ in range(2):
+        assert store.rebuild_from_raw(raw) == 38
+        assert set(store.report_metadata()) == {REPORT_ID}
+        meta = store.report_metadata()[REPORT_ID]
+        assert (meta["url"], meta["first_seen_at"]) == (ACTIVITY_URL, "2020-01-01")
+        assert set(store.load_shots()["ball_type"]) == {"Custom"}
+        assert store.hidden_shots(ACTIVITY_ID).empty
+
+
+def test_refresh_replaces_visible_snapshot_and_retains_local_hides(tmp_path, sample_report):
+    sample_report = copy.deepcopy(sample_report)
+    ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    strokes = sample_report["StrokeGroups"][0]["Strokes"]
+    deleted, upstream, local = [s["Id"] for s in strokes[:3]]
+    store.hide_shots(REPORT_ID, [local])
+    strokes.pop(0)
+    sample_report["Settings"]["HiddenShots"] = [upstream]
+    for _ in range(2):
+        result = ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+        assert result.shot_count == 37
+        assert store.report_metadata()[REPORT_ID]["shot_count"] == 37
+        assert not {deleted, upstream, local}.intersection(store.load_shots()["shot_id"])
+        assert list(store.hidden_shots(REPORT_ID)["shot_id"]) == [local]
+
+
+def test_all_upstream_hidden_is_valid_empty_snapshot(tmp_path, sample_report):
+    sample_report = copy.deepcopy(sample_report)
+    ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    sample_report["Settings"]["HiddenShots"] = [s["Id"] for g in sample_report["StrokeGroups"]
+                                               for s in g["Strokes"]]
+    result = ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    assert result.shot_count == store.visible_shot_count(REPORT_ID) == 0
+    assert result.session_date == "2026-12-01"
+
+
+def test_failed_snapshot_preserves_previous_metadata_raw_and_rows(tmp_path, sample_report):
+    sample_report = copy.deepcopy(sample_report)
+    ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    raw = tmp_path / "raw" / f"{REPORT_ID}.json"
+    previous = raw.read_bytes(), store.report_metadata()
+    sample_report["StrokeGroups"][0]["Strokes"].pop()
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute("CREATE TRIGGER reject BEFORE INSERT ON shots BEGIN "
+                     "SELECT RAISE(ABORT, 'test failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="test failure"):
+        ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    assert (raw.read_bytes(), store.report_metadata()) == previous
+    assert store.visible_shot_count(REPORT_ID) == 40
+
+
+def test_competing_snapshots_and_hide_leave_one_committed_view(tmp_path, sample_report):
+    ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / 'shotledger.db')
+    groups = sample_report['StrokeGroups']
+    sid = groups[0]['Strokes'][0]['Id']
+    ready = Barrier(3)
+
+    def refresh(selected):
+        ready.wait()
+        ingest(SHARE_URL, tmp_path, API, make_post(dict(sample_report, StrokeGroups=selected)))
+
+    def hide():
+        ready.wait()
+        store.hide_shots(REPORT_ID, [sid])
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(refresh, groups[:2]), pool.submit(refresh, groups[::2]), pool.submit(hide)]
+        for future in futures:
+            future.result()
+
+    raw = json.loads((tmp_path / 'raw' / f'{REPORT_ID}.json').read_text())
+    expected = {s['Id'] for g in raw['StrokeGroups'] for s in g['Strokes']} - {sid}
+    assert set(store.load_shots()['shot_id']) == expected
+    assert store.report_metadata()[REPORT_ID]['shot_count'] == len(expected)
+
+
+def test_activity_ref_matching_an_independent_report_does_not_delete_it(tmp_path, sample_report):
+    independent = dict(sample_report, Id=ACTIVITY_ID)
+    ingest(SHARE_URL.replace(REPORT_ID, ACTIVITY_ID), tmp_path, API, make_post(independent))
+    ingest(ACTIVITY_URL, tmp_path, API, make_post(sample_report))
+    store = Store(tmp_path / 'shotledger.db')
+    assert set(store.report_metadata()) == {ACTIVITY_ID, REPORT_ID}
+    assert store.visible_shot_count(ACTIVITY_ID) == 40
+
+
+@pytest.mark.parametrize('url', [ACTIVITY_URL, SHARE_URL])
+def test_rescrape_legacy_activity_before_rebuild_keeps_local_hide(tmp_path, sample_report, url):
+    raw = tmp_path / 'raw'
+    raw.mkdir()
+    (raw / f'{ACTIVITY_ID}.json').write_text(json.dumps(sample_report))
+    store = Store(tmp_path / 'shotledger.db')
+    store.upsert_report(ACTIVITY_ID, url=ACTIVITY_URL)
+    sid = sample_report['StrokeGroups'][0]['Strokes'][0]['Id']
+    store.hide_shots(ACTIVITY_ID, [sid])
+    result = ingest(url, tmp_path, API, make_post(sample_report))
+    assert result.shot_count == 39
+    assert set(store.report_metadata()) == {REPORT_ID}
+    assert store.shot_row(REPORT_ID, sid) is None
+
+
+@pytest.mark.parametrize('incoming_has_id', [False, True])
+def test_rescrape_migrates_blank_keys_before_replacing_raw(tmp_path, sample_report, incoming_has_id):
+    raw = tmp_path / 'raw'
+    raw.mkdir()
+    previous = copy.deepcopy(sample_report)
+    del previous['Id']
+    (raw / f'{REPORT_ID}.json').write_text(json.dumps(previous))
+    store = Store(tmp_path / 'shotledger.db')
+    store.upsert_report(REPORT_ID)
+    strokes = previous['StrokeGroups'][0]['Strokes']
+    removed, hidden, removed_hidden = [stroke['Id'] for stroke in strokes[:3]]
+    store.append_shots([{'report_id': '', 'shot_id': sid} for sid in (removed, 'other')])
+    store.hide_shots('', [hidden, removed_hidden, 'other-hide'])
+    del strokes[2], strokes[0]
+    if incoming_has_id:
+        previous['Id'] = REPORT_ID
+
+    for _ in range(2):
+        result = ingest(SHARE_URL, tmp_path, API, make_post(previous))
+        assert store.shot_row('', removed) is None
+        assert store.shot_row('', 'other') is not None
+        assert result.shot_count == store.rebuild_from_raw(raw) == 37
+        assert set(store.hidden_shots(REPORT_ID)['shot_id']) == {hidden, removed_hidden}
+        assert list(store.hidden_shots('')['shot_id']) == ['other-hide']
+        assert store.shot_row(REPORT_ID, hidden) is None
+
+
+def test_blocked_commit_does_not_publish_new_snapshot_before_retry(tmp_path, sample_report, monkeypatch):
+    ingest(SHARE_URL, tmp_path, API, make_post(sample_report))
+    raw = tmp_path / 'raw' / f'{REPORT_ID}.json'
+    store = Store(tmp_path / 'shotledger.db')
+    updated = dict(sample_report, StrokeGroups=sample_report['StrokeGroups'][:1])
+    monkeypatch.setattr(Store, '_conn', lambda self: sqlite3.connect(self.db_path, timeout=.05))
+    with sqlite3.connect(store.db_path) as reader:
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM reports').fetchall()
+        with pytest.raises(sqlite3.OperationalError, match='locked'):
+            ingest(SHARE_URL, tmp_path, API, make_post(updated))
+    assert json.loads(raw.read_text()) == sample_report
+    assert store.visible_shot_count(REPORT_ID) == 40
+    result = ingest(SHARE_URL, tmp_path, API, make_post(updated))
+    assert store.visible_shot_count(REPORT_ID) == result.shot_count < 40
 
 
 def test_ingest_stores_report_and_shots(tmp_path, sample_report):

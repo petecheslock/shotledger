@@ -134,15 +134,22 @@ def build_records(store: Store, data_dir: Path) -> list[LinkRecord]:
 
 def archived_json_by_report(data_dir: Path) -> dict:
     """`{report_id: path}` for every raw JSON copy in `data_dir/raw`."""
-    raw_dir = Path(data_dir) / "raw"
+    return {rid: paths[0] for rid, paths in raw_report_paths(Path(data_dir) / 'raw').items()}
+
+
+def raw_report_paths(raw_dir: Path, strict=False) -> dict[str, list[Path]]:
+    """Group legacy link-keyed files with their report, authoritative copy first."""
     found = {}
     for path in sorted(raw_dir.glob("*.json")):
-        report_id = path.stem
         try:
             payload = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
+            if strict:
+                raise
             payload = {}
-        found[str(payload.get("Id") or path.stem)] = path
+        found.setdefault(str(payload.get("Id") or path.stem), []).append(path)
+    for report_id, paths in found.items():
+        paths.sort(key=lambda p: (p.stem == report_id, p.stat().st_mtime_ns, p.name), reverse=True)
     return found
 
 

@@ -134,3 +134,16 @@ def test_trimmed_mean_all_missing_is_nan():
     from shotledger.stats import _trimmed_mean
 
     assert math.isnan(_trimmed_mean([float("nan")] * 3, 0.2))
+
+
+def test_distance_stats_keep_rows_but_only_use_finite_measurements():
+    shots = pd.DataFrame({"club": ["PW"] * 2, "session_date": ["2026-12-01"] * 2,
+                          "carry_yd": [110.0, float("inf")], "carry_side_yd": [4.0, None]})
+    row = club_stats(shots).iloc[0]
+    assert row.shots == 2 and row.avg == row.middle_60 == 110
+    assert row.carry_shots == row.side_shots == 1
+    hist = club_history(shots).iloc[0]
+    assert hist.shots == 2 and hist.carry_shots == hist.side_shots == 1
+    for sample in (shots, shots.iloc[:1]):
+        assert pd.isna(club_stats(sample).iloc[0].side_stdev)
+        assert pd.isna(club_history(sample).iloc[0].side_stdev)

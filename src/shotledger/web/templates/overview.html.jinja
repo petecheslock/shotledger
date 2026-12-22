@@ -7,14 +7,15 @@
   {% set has_range = date_from or date_to or since or "" %}
   {% set club_rng = "" %}{% if club_filter %}{% set club_rng = "&club=" + (club_filter | urlencode) %}{% endif %}
   {# Keep the club filter when switching between all sessions and latest. #}
-  <a href="/?scope=all{{ rng }}{{ club_rng }}" class="active">All sessions</a>
-  {% if not has_range %}<a href="/?scope=latest{{ club_rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>{% endif %}
+  <a href="/?scope=all{{ rng }}{{ club_rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
+  {% if not has_range %}<a href="/?scope=latest{{ club_rng }}" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
   {% set page = "/" %}{% set keep = {"scope": "all" if has_range else scope} %}
   {% include "_scope_toolbar.html.jinja" %}
 </div>
 <div class="cards">
   <div class="card"><div class="num">{{ headline.shots }}</div><div class="lbl">Shots</div></div>
-  <div class="card"><div class="num">{{ headline.sessions }}</div><div class="lbl">Sessions</div></div>
+  <div class="card"><div class="num">{{ headline.practice_dates }}</div><div class="lbl">Practice dates</div></div>
+  <div class="card"><div class="num">{{ headline.reports }}</div><div class="lbl">Reports</div></div>
   <div class="card"><div class="num">{{ headline.clubs }}</div><div class="lbl">Clubs</div></div>
   <div class="card"><div class="num" style="font-size:1rem;padding-top:.4rem">{{ headline.date_range }}</div><div class="lbl">Date range</div></div>
 </div>
@@ -25,12 +26,12 @@
   <b>Clear</b> the dates above.</p>
   {% else %}
   <table>
-    <tr><th class="left">Club</th><th>Shots</th><th>Longest</th><th>Avg</th><th>Middle</th>
-        <th>{{ middle_60_label }}</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
+    <tr><th class="left">Club</th><th>Shots</th><th>Measured carry / side</th><th>Longest</th><th>Mean carry</th><th>Median carry</th>
+        <th>{{ middle_60_label }}</th><th>Shortest</th><th>Trimmed mean side (Middle 60)</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
     {% for row in stats %}
     <tr>
-      <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}">{{ row.club }}</a></td>
-      <td>{{ row.shots }}</td><td>{{ row.longest }}</td><td>{{ row.avg }}</td>
+      <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}{% if club_query %}?{{ club_query | e }}{% endif %}">{{ row.club }}</a></td>
+      <td>{{ row.shots }}</td><td>{{ row.carry_shots }} / {{ row.side_shots }}</td><td>{{ row.longest }}</td><td>{{ row.avg }}</td>
       <td>{{ row.middle }}</td><td>{{ row.middle_60 }}</td><td>{{ row.shortest }}</td>
       <td>{{ row.avg_side }}</td><td>{{ row.side_stdev }}</td><td>{{ row.left }}</td><td>{{ row.right }}</td>
     </tr>
@@ -39,15 +40,19 @@
   <p class="muted">Side: − left / + right of target (yd). {{ middle_60_explanation }}</p>
   {% endif %}
 </div>
-{% if fairway %}
+{% if distance_fig %}
 <div class="panel"><h2>Carry distance by club</h2><div id="distance-fig"></div></div>
+{% endif %}
+{% if stats %}
 {% set fig_id = "fairway-fig" %}{% set clubs_id = "fairway-clubs" %}{% set zones_id = "fairway-zones" %}
 {% include "_fairway_panel.html.jinja" %}
 {% endif %}
 {% endblock %}
 {% block plots %}
-{% if fairway %}
+{% if distance_fig %}
 <script>renderFig("distance-fig", {{ distance_fig | tojson }});</script>
+{% endif %}
+{% if fairway and fairway.clubs %}
 <script>renderFairway("fairway-fig", "fairway-clubs", "fairway-zones", {{ fairway | tojson }});</script>
 {% endif %}
 {% endblock %}

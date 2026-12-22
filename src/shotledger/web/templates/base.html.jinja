@@ -228,8 +228,7 @@
   }
   function renderClubToggles(divId, clubsId, zonesId, payload) {
     // payload: {figure, clubs, zones} — one map whose traces are grouped per
-    // club (shots trace named by the club, zone traces "<club> 68%" /
-    // "<club> 95%"). Club chips and 68/95 chips re-paint the SAME axes:
+    // club. Club and per-axis spread buttons re-paint the SAME axes:
     // toggling never re-scales the map, so patterns stay comparable.
     // payload.kind === "landing" is instead SINGLE-select: one club visible
     // at a time on the shared sample green (multi-select there was a wall of
@@ -257,17 +256,14 @@
       } catch (e) { /* private mode: the default club is fine */ }
       clubs.forEach(c => on[c] = c === start);
     } else {
-      // every club starts on; its shots, 68% and 95% traces share its group
+      // every club starts on; its shots and spread traces share its group
       clubs.forEach(c => on[c] = true);
     }
     function traceState(t) {
-      const name = t.name || "";
-      const circle = / (68|95)%$/.test(name);
-      const club = circle ? name.replace(/ (68|95)%$/, "") : (t.legendgroup || name);
+      const club = t.legendgroup;
       if (!clubs.includes(club)) return t;   // fixed scenery (not a club trace)
-      // trace names end in "68%"/"95%"; the `on` map is keyed "68"/"95"
-      const zoneSet = circle ? name.slice(-3, -1) : null;
-      const visible = on[club] && (zoneSet === null || on[zoneSet]);
+      const zone = t.meta?.zone;
+      const visible = on[club] && (!zone || on[zone]);
       return { ...t, visible: visible ? true : "legendonly" };
     }
     function paint() {

@@ -4,12 +4,14 @@ import json
 import math
 import re
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from .parser import parse_report, SHOT_COLUMNS
+from .parser import parse_report, parse_snapshot, SHOT_COLUMNS
+from .urlutil import live_share_url
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS reports (
@@ -86,29 +88,35 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as conn:
             conn.executescript(_SCHEMA)
-            self._migrate(conn)
+            if self._schema_changes(conn):
+                conn.execute("BEGIN IMMEDIATE")
+                # Another opener may have migrated while we waited for the lock.
+                for statement in self._schema_changes(conn):
+                    conn.execute(statement)
 
     @staticmethod
-    def _migrate(conn):
-        """Add columns introduced after a DB was created; drop retired ones.
+    def _schema_changes(conn):
+        """Find columns introduced after a DB was created or since retired.
 
         The raw JSON archives are the source of truth for shots, so a migrated
         or rebuilt database always matches the current shot schema.
         """
+        changes = []
         shots = {row[1] for row in conn.execute("PRAGMA table_info(shots)")}
         desired = [c for c in SHOT_COLUMNS if c not in _DROPPED_COLUMNS]
         sql_types = {"club_category": "TEXT", "handedness": "TEXT"}
         for column in desired:
             if column not in shots:
-                conn.execute(f"ALTER TABLE shots ADD COLUMN {column} "
-                             f"{sql_types.get(column, 'REAL')}")
+                changes.append(f"ALTER TABLE shots ADD COLUMN {column} "
+                               f"{sql_types.get(column, 'REAL')}")
         for column in _DROPPED_COLUMNS:
             if column in shots:
-                conn.execute(f"ALTER TABLE shots DROP COLUMN {column}")
+                changes.append(f"ALTER TABLE shots DROP COLUMN {column}")
         reports = {row[1] for row in conn.execute("PRAGMA table_info(reports)")}
         for column, sql_type in _REPORT_COLUMNS.items():
             if column not in reports:
-                conn.execute(f"ALTER TABLE reports ADD COLUMN {column} {sql_type}")
+                changes.append(f"ALTER TABLE reports ADD COLUMN {column} {sql_type}")
+        return changes
 
     def _conn(self):
         return sqlite3.connect(self.db_path)
@@ -132,32 +140,136 @@ class Store:
             )
 
     def append_shots(self, rows):
-        """Idempotent append: re-adding rows with the same ids updates in place.
-
-        Tombstoned shots are skipped — a hidden shot stays hidden through
-        re-scrapes and rebuilds alike (this is the single chokepoint every
-        write path goes through).
-        """
+        """Append individual rows, checking tombstones in the write transaction."""
         if not rows:
             return
+        rows = list(rows)
         with self._conn() as conn:
-            hidden = {tuple(r) for r in conn.execute(
-                "SELECT report_id, shot_id FROM hidden_shots")}
-        rows = [row for row in rows
-                if (row.get("report_id"), row.get("shot_id")) not in hidden]
-        if not rows:
-            return
+            self._write_rows(conn, rows)
+            for rid in {row['report_id'] for row in rows}:
+                self._refresh_shot_count(conn, rid)
+
+    @staticmethod
+    def _write_rows(conn, rows):
         placeholders = ", ".join("?" * len(SHOT_COLUMNS))
         cols = ", ".join(SHOT_COLUMNS)
         update_clause = ", ".join(f"{c}=excluded.{c}" for c in SHOT_COLUMNS
                                   if c not in ("report_id", "shot_id"))
-        values = [tuple(_clean(row.get(c)) for c in SHOT_COLUMNS) for row in rows]
+        values = [tuple(_clean(row.get(c)) for c in SHOT_COLUMNS) +
+                  (row['report_id'], row['shot_id']) for row in rows]
+        conn.executemany(
+            f"""INSERT INTO shots ({cols}) SELECT {placeholders} WHERE NOT EXISTS
+                (SELECT 1 FROM hidden_shots WHERE report_id = ? AND shot_id = ?)
+                ON CONFLICT(report_id, shot_id) DO UPDATE SET {update_clause}""", values)
+
+    def _replace_rows(self, conn, report_id, rows, blank_ids):
+        # Move any identifiable local hide before writing the current visible
+        # rows. If both keys already have a tombstone, keep the canonical one.
+        conn.executemany("UPDATE OR IGNORE hidden_shots SET report_id=? "
+                         "WHERE report_id='' AND shot_id=?",
+                         ((report_id, sid) for sid in blank_ids))
+        for table in ('shots', 'hidden_shots'):
+            conn.executemany(f"DELETE FROM {table} WHERE report_id='' AND shot_id=?",
+                             ((sid,) for sid in blank_ids))
+        conn.execute("DELETE FROM shots WHERE report_id = ?", (report_id,))
+        self._write_rows(conn, (dict(row, report_id=report_id) for row in rows))
+        return self._refresh_shot_count(conn, report_id)
+
+    @staticmethod
+    def _legacy_blank_ids(conn, archives, incoming_id=None, incoming=None):
+        """Attribute blank-key rows using old and incoming no-Id snapshots."""
+        orphan_ids = {row[0] for row in conn.execute(
+            "SELECT shot_id FROM shots WHERE report_id='' UNION "
+            "SELECT shot_id FROM hidden_shots WHERE report_id='' ")}
+        if not orphan_ids:
+            return {}
+
+        owners = {}
+
+        def record(report_id, payload):
+            if payload.get('Id'):
+                return
+            ids = {str(s['Id']) for group in payload.get('StrokeGroups') or []
+                   if isinstance(group, dict) for s in group.get('Strokes') or []
+                   if isinstance(s, dict) and s.get('Id')}
+            ids.update(str(sid) for sid in (payload.get('Settings') or {}).get('HiddenShots') or [])
+            for sid in orphan_ids & ids:
+                owners.setdefault(sid, set()).add(report_id)
+
+        # A payload without Id is indexed under its filename; mismatching
+        # aliases cannot have created blank-key shots. Read the old copy while
+        # still holding the lock, before ingest publishes its replacement.
+        for report_id, paths in archives.items():
+            for path in paths:
+                if path.stem == report_id:
+                    try:
+                        payload = json.loads(path.read_text())
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    record(report_id, payload)
+        if incoming is not None:
+            record(incoming_id, incoming)
+
+        by_report = {}
+        for sid, report_ids in owners.items():
+            if len(report_ids) == 1:
+                report_id, = report_ids
+                by_report.setdefault(report_id, []).append(sid)
+        return by_report
+
+    def _merge_archived_aliases(self, conn, archives, report_id):
+        for path in archives.get(report_id, []):
+            if path.stem not in archives:
+                self._merge_old_report(conn, path.stem, report_id)
+
+    @staticmethod
+    def _merge_old_report(conn, alias, report_id):
+        """Repair old imports whose URL/metadata and shots had different keys."""
+        if alias == report_id:
+            return
+        alias_meta = conn.execute("SELECT * FROM reports WHERE report_id = ?", (alias,)).fetchone()
+        if alias_meta:
+            # Older versions rewrote the id in the fetched URL. Its original id
+            # survives in the filename and the old metadata key.
+            url = live_share_url(alias_meta['url'] or '', {'Id': alias})
+            conn.execute("""UPDATE reports SET url = coalesce(url, ?),
+                fetched_at = coalesce(fetched_at, ?), ball_type = coalesce(ball_type, ?),
+                altitude = coalesce(altitude, ?), temperature = coalesce(temperature, ?),
+                first_seen_at = coalesce(min(first_seen_at, ?), first_seen_at, ?),
+                last_seen_at = coalesce(max(last_seen_at, ?), last_seen_at, ?),
+                link_status = coalesce(link_status, ?) WHERE report_id = ?""",
+                (url, alias_meta['fetched_at'], alias_meta['ball_type'], alias_meta['altitude'],
+                 alias_meta['temperature'], alias_meta['first_seen_at'], alias_meta['first_seen_at'],
+                 alias_meta['last_seen_at'], alias_meta['last_seen_at'], alias_meta['link_status'],
+                 report_id))
+        conn.execute("INSERT OR IGNORE INTO hidden_shots SELECT ?, shot_id, hidden_at "
+                     "FROM hidden_shots WHERE report_id = ?", (report_id, alias))
+        for table in ('hidden_shots', 'shots', 'reports'):
+            conn.execute(f"DELETE FROM {table} WHERE report_id = ?", (alias,))
+
+    @contextmanager
+    def ingest_snapshot(self, report_id, ref, rows, payload, url, fetched_at, session_date):
+        """Hold the SQLite writer lock through publication of the raw archive."""
+        from .archive import raw_report_paths
         with self._conn() as conn:
-            conn.executemany(
-                f"""INSERT INTO shots ({cols}) VALUES ({placeholders})
-                    ON CONFLICT(report_id, shot_id) DO UPDATE SET {update_clause}""",
-                values,
-            )
+            conn.row_factory = sqlite3.Row
+            # Acquire the commit lock before publishing a file: a reader in
+            # rollback-journal mode can otherwise block the eventual COMMIT
+            # after the new JSON has already replaced the previous snapshot.
+            conn.execute("BEGIN EXCLUSIVE")
+            conn.execute("INSERT OR IGNORE INTO reports (report_id) VALUES (?)", (report_id,))
+            archives = raw_report_paths(self.db_path.parent / 'raw')
+            self._merge_archived_aliases(conn, archives, report_id)
+            blank_ids = self._legacy_blank_ids(conn, archives, report_id, payload)
+            conn.execute("""UPDATE reports SET url=?, fetched_at=?, session_date=?,
+                ball_type=?, altitude=?, temperature=?, first_seen_at=coalesce(first_seen_at, ?),
+                last_seen_at=?, link_status='alive' WHERE report_id=?""",
+                (url, fetched_at, session_date, ref.ball_type, ref.altitude, ref.temperature,
+                 fetched_at, fetched_at, report_id))
+            count = self._replace_rows(conn, report_id, rows, blank_ids.get(report_id, []))
+            clubs = [row[0] for row in conn.execute(
+                "SELECT DISTINCT club FROM shots WHERE report_id=?", (report_id,))]
+            yield count, clubs
 
     def rebuild_from_raw(self, raw_dir: Path) -> int:
         """Re-derive all shots from archived raw report JSON files.
@@ -165,30 +277,27 @@ class Store:
         The raw JSON has no share URL and no scrape timestamp, so whatever the
         database already knew about a report is carried over: rebuilding is how
         you recover shots, and it must never cost you the link history. Hidden
-        shots stay hidden (`append_shots` skips tombstoned ids), so the count
+        shots stay hidden (every insert checks tombstones), so the count
         written is the visible one.
         """
-        total = 0
-        known = self.report_metadata()
+        from .archive import raw_report_paths
         with self._conn() as conn:
-            hidden = {tuple(r) for r in conn.execute(
-                "SELECT report_id, shot_id FROM hidden_shots")}
-        for path in sorted(Path(raw_dir).glob("*.json")):
-            payload = json.loads(path.read_text())
-            rows = parse_report(payload, ball_type=None, altitude=None, temperature=None)
-            report_id = payload.get("Id") or path.stem
-            session_dates = sorted({r["session_date"] for r in rows if r["session_date"]})
-            previous = known.get(report_id, {})
-            self.upsert_report(
-                report_id, url=previous.get("url"), fetched_at=previous.get("fetched_at"),
-                session_date=session_dates[-1] if session_dates else previous.get("session_date"),
-                ball_type=previous.get("ball_type"), altitude=previous.get("altitude"),
-                temperature=previous.get("temperature"),
-                shot_count=len(rows) - sum(1 for r in rows if (r["report_id"], r["shot_id"]) in hidden),
-            )
-            self.append_shots(rows)
-            total += self.visible_shot_count(report_id)
-        return total
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            total = 0
+            archives = raw_report_paths(Path(raw_dir), strict=True)
+            blank_ids = self._legacy_blank_ids(conn, archives)
+            for report_id, paths in archives.items():
+                conn.execute("INSERT OR IGNORE INTO reports (report_id) VALUES (?)", (report_id,))
+                self._merge_archived_aliases(conn, archives, report_id)
+                payload = json.loads(paths[0].read_text())
+                meta = conn.execute("SELECT * FROM reports WHERE report_id=?", (report_id,)).fetchone()
+                rows = parse_snapshot(payload, ball_type=meta['ball_type'], altitude=meta['altitude'],
+                                      temperature=meta['temperature'])
+                session_date = snapshot_date(rows, payload) or meta['session_date']
+                conn.execute("UPDATE reports SET session_date=? WHERE report_id=?", (session_date, report_id))
+                total += self._replace_rows(conn, report_id, rows, blank_ids.get(report_id, []))
+            return total
 
     # -- hide / unhide ----------------------------------------------------
 
@@ -222,36 +331,30 @@ class Store:
         ball/altitude/temperature metadata. Tombstones for the named ids are
         removed first so the append chokepoint lets them through.
         """
-        from .parser import parse_report
-
         ids = sorted({str(s) for s in shot_ids if s})
         if not ids:
             return 0
         from .mirror import report_payload_path
-        path = report_payload_path(Path(data_dir), report_id)
-        if path is None:
-            raise FileNotFoundError(
-                f"No archived raw JSON for report {report_id}: this shot cannot "
-                f"be restored (data/raw/{report_id}.json is missing).")
-        payload = json.loads(path.read_text())
-        meta = self.report_metadata().get(report_id, {})
-        rows = [r for r in parse_report(payload, ball_type=meta.get("ball_type"),
-                                        altitude=meta.get("altitude"),
-                                        temperature=meta.get("temperature"))
-                if r["shot_id"] in ids]
-        found = {r["shot_id"] for r in rows}
-        missing = [sid for sid in ids if sid not in found]
-        if missing:
-            raise ValueError(
-                f"Shot(s) {', '.join(missing)} not found in the raw JSON for "
-                f"report {report_id}.")
         with self._conn() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            path = report_payload_path(Path(data_dir), report_id)
+            if path is None:
+                raise FileNotFoundError(f"No archived raw JSON for report {report_id}: "
+                                        "this shot cannot be restored.")
+            payload = json.loads(path.read_text())
+            meta = conn.execute("SELECT ball_type, altitude, temperature FROM reports "
+                                "WHERE report_id=?", (report_id,)).fetchone()
+            parsed = parse_report(payload, **dict(meta or {}))
+            rows = [dict(r, report_id=report_id) for r in parsed if r['shot_id'] in ids]
+            missing = sorted(set(ids) - {r['shot_id'] for r in rows})
+            if missing:
+                raise ValueError(f"Shot(s) {', '.join(missing)} not found in the raw JSON "
+                                 f"for report {report_id}.")
             conn.executemany(
                 "DELETE FROM hidden_shots WHERE report_id = ? AND shot_id = ?",
                 [(report_id, sid) for sid in ids])
-        self.append_shots(rows)
-        # separate transaction: it must run after append_shots has committed
-        with self._conn() as conn:
+            self._write_rows(conn, rows)
             self._refresh_shot_count(conn, report_id)
         return len(rows)
 
@@ -274,6 +377,7 @@ class Store:
                              (report_id,)).fetchone()[0]
         conn.execute("UPDATE reports SET shot_count = ? WHERE report_id = ?",
                      (count, report_id))
+        return count
 
     # -- reads ----------------------------------------------------------
 
@@ -384,6 +488,14 @@ class Store:
 
 
 _SINCE_RE = re.compile(r"^(\d+)\s*(d|w|m|y)$", re.I)
+
+
+def snapshot_date(rows, payload):
+    dates = [r['session_date'] for r in rows if r['session_date']]
+    if not dates:
+        dates = [str(g['Date'])[:10] for g in payload.get('StrokeGroups') or []
+                 if isinstance(g, dict) and g.get('Date')]
+    return max(dates, default='')
 
 
 def _valid_date(value: str, name: str) -> str:

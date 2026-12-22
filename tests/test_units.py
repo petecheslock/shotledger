@@ -9,6 +9,7 @@ behaviour so a unit switch upstream cannot silently inflate side values.
 
 import pytest
 
+from shotledger.columns import format_metric
 from shotledger.parser import parse_report
 from shotledger.units import distance_to_yd, scale_for_carry
 
@@ -39,6 +40,20 @@ def test_scale_for_carry_handles_missing_carry():
     scale = scale_for_carry(None)
     assert scale(137.16) == pytest.approx(150.0)
     assert scale(None) is None
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), "invalid", False])
+def test_distance_converters_drop_invalid_values(bad):
+    assert distance_to_yd(bad) is None
+    assert scale_for_carry(137.16)(bad) is None
+
+
+@pytest.mark.parametrize(("value", "key"), [
+    (float("inf"), "carry_yd"), (float("-inf"), "launch_angle"), (1e308, "impact_height"),
+    ("Infinity", "carry_yd"),
+])
+def test_nonfinite_display_values_are_blank(value, key):
+    assert format_metric(value, key) is None
 
 
 def test_small_side_value_is_not_inflated_under_millimetre_feed():

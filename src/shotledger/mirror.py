@@ -377,13 +377,14 @@ def mirror_all(data_dir: Path, only_missing: bool = True, get=None) -> list[Path
     if not raw_dir.exists():
         return []
     payloads = {}
-    for path in sorted(raw_dir.glob("*.json")):
+    from .archive import archived_json_by_report
+    for report_id, path in archived_json_by_report(data_dir).items():
         try:
             payload = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError) as exc:
             print(f"warning: skipping unreadable {path.name}: {exc}", flush=True)
             continue
-        payloads[str(payload.get("Id") or path.stem)] = payload
+        payloads[report_id] = payload
     pending = [rid for rid in sorted(payloads)
                if not (only_missing and report_file(data_dir / "mirror", rid).exists())]
     if not pending:
@@ -413,14 +414,8 @@ def report_payload_path(data_dir: Path, report_id: str) -> Path | None:
     direct = raw_dir / f"{report_id}.json"
     if direct.exists():
         return direct
-    for path in sorted(raw_dir.glob("*.json")):
-        try:
-            payload = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
-            continue
-        if str(payload.get("Id") or "") == report_id:
-            return path
-    return None
+    from .archive import archived_json_by_report
+    return archived_json_by_report(data_dir).get(report_id)
 
 
 def ref_from_payload(ref: ReportRef, payload: dict) -> ReportRef:

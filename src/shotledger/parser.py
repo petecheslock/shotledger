@@ -1,9 +1,8 @@
 """Convert raw TrackMan report JSON into flat shot rows (yards/mph)."""
 
-import math
 import re
 
-from .units import M_TO_YD, mps_to_mph, scale_for_carry
+from .units import M_TO_YD, MPS_TO_MPH, finite_number, scale_for_carry
 
 SHOT_COLUMNS = [
     "report_id", "shot_id", "session_date", "shot_time", "club", "ball_type",
@@ -44,88 +43,105 @@ def parse_report(payload: dict, ball_type=None, altitude=None, temperature=None)
     return shots
 
 
+def parse_snapshot(payload, **settings):
+    """Validate a report before using it to replace previously stored shots."""
+    groups = payload.get("StrokeGroups")
+    if not isinstance(groups, list) or not groups or any(
+        not isinstance(group, dict) or not isinstance(group.get("Strokes"), list)
+        for group in groups
+    ):
+        raise ValueError("Incomplete report snapshot: missing stroke lists.")
+    rows = parse_report(payload, **settings)
+    if not rows:
+        hidden = set((payload.get("Settings") or {}).get("HiddenShots") or [])
+        if any(not isinstance(s, dict) or s.get("Id") not in hidden
+               for group in groups for s in group["Strokes"]):
+            raise ValueError("Report snapshot contained no usable shots.")
+    return rows
+
+
 def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden):
+    if not isinstance(stroke, dict):
+        return None
     shot_id = stroke.get("Id")
     if not shot_id or shot_id in hidden:
         return None
     m = stroke.get("Measurement")
-    if not isinstance(m, dict) or m.get("Carry") is None:
+    if not isinstance(m, dict):
+        m = {}
+    carry = finite_number(m.get("Carry"))
+    offset, height = _impact_pair(m)
+    if offset is None or height is None:
+        fallback = _impact_pair(stroke.get("ImpactLocation"))
+        if None not in fallback:
+            offset, height = fallback
+    if carry is None and (offset is None or height is None):
         return None
-    tee = m.get("TeePosition") or [None, None, None]
-    tee = (list(tee) + [None, None, None])[:3]
-    _to_yd = scale_for_carry(m["Carry"])
-    try:
-        return {
-            "report_id": report_id,
-            "shot_id": shot_id,
-            "session_date": session_date,
-            "shot_time": stroke.get("Time") or "",
-            "club": pretty_club(stroke.get("Club") or group_club),
-            "ball_type": ball_type or stroke.get("Ball") or "",
-            # One unit decision per shot, taken from its carry: side values are
-            # too small for their own magnitude to reveal metres vs millimetres.
-            "carry_yd": _to_yd(m["Carry"]),
-            "total_yd": _to_yd(m.get("Total")),
-            "carry_side_yd": _to_yd(m.get("CarrySide")),
-            "total_side_yd": _to_yd(m.get("TotalSide")),
-            "club_speed_mph": _club_speed_mph(m.get("ClubSpeed")),
-            "ball_speed_mph": _round(mps_to_mph(m["BallSpeed"]), 2) if m.get("BallSpeed") is not None else None,
-            "spin_rate_rpm": _round(m.get("SpinRate"), 1),
-            "launch_angle": _round(m.get("LaunchAngle"), 2),
-            "launch_direction": _round(m.get("LaunchDirection"), 2),
-            "dynamic_loft": _round(m.get("DynamicLoft"), 2),
-            "face_angle": _round(m.get("FaceAngle"), 2),
-            "club_path": _round(m.get("ClubPath"), 2),
-            "face_to_path": _round(m.get("FaceToPath"), 2),
-            "attack_angle": _round(m.get("AttackAngle"), 2),
-            "smash_factor": _round(m.get("SmashFactor"), 3),
-            "hang_time_s": _round(m.get("HangTime"), 2),
-            "impact_height": m.get("ImpactHeight"),
-            "impact_offset": m.get("ImpactOffset"),
-            "curve": _round(m.get("Curve"), 2),
-            "spin_axis": _round(m.get("SpinAxis"), 2),
-            "spin_loft": _round(m.get("SpinLoft"), 2),
-            "max_height_yd": _round(m.get("MaxHeight") * M_TO_YD, 1) if m.get("MaxHeight") is not None else None,
-            "landing_angle": _round(m.get("LandingAngle"), 2),
-            "low_point_yd": _round(m.get("LowPointDistance") * M_TO_YD, 2) if m.get("LowPointDistance") is not None else None,
-            "spin_index": _round(m.get("SpinIndex"), 3),
-            "smash_index": _round(m.get("SmashIndex"), 3),
-            "ball_speed_diff_mph": _round(mps_to_mph(m["BallSpeedDifference"]), 2) if m.get("BallSpeedDifference") is not None else None,
-            "spin_rate_diff": _round(m.get("SpinRateDifference"), 1),
-            "club_category": m.get("DetectedClubCategory") or "",
-            "handedness": m.get("PlayerDexterity") or "",
-            "tee_position_x": _round(tee[0], 3),
-            "tee_position_y": _round(tee[1], 3),
-            "tee_position_z": _round(tee[2], 3),
-        }
-    except (KeyError, TypeError, ValueError):
+    tee = m.get("TeePosition")
+    tee = list(tee[:3]) if isinstance(tee, (list, tuple)) else []
+    tee += [None] * (3 - len(tee))
+    # Only carry-sized distances distinguish the metre and millimetre feeds.
+    total = finite_number(m.get("Total"))
+    anchor = carry if carry is not None else total
+    to_yd = scale_for_carry(anchor)
+    club = stroke.get("Club") or group_club
+    if not isinstance(club, str):
         return None
+    return {
+        "report_id": report_id,
+        "shot_id": shot_id,
+        "session_date": session_date,
+        "shot_time": stroke.get("Time") or "",
+        "club": pretty_club(club),
+        "ball_type": ball_type or stroke.get("Ball") or "",
+        "carry_yd": to_yd(carry),
+        "total_yd": to_yd(total),
+        "carry_side_yd": to_yd(m.get("CarrySide")) if anchor is not None else None,
+        "total_side_yd": to_yd(m.get("TotalSide")) if anchor is not None else None,
+        "club_speed_mph": _round(m.get("ClubSpeed"), 2, MPS_TO_MPH),
+        "ball_speed_mph": _round(m.get("BallSpeed"), 2, MPS_TO_MPH),
+        "spin_rate_rpm": _round(m.get("SpinRate"), 1),
+        "launch_angle": _round(m.get("LaunchAngle"), 2),
+        "launch_direction": _round(m.get("LaunchDirection"), 2),
+        "dynamic_loft": _round(m.get("DynamicLoft"), 2),
+        "face_angle": _round(m.get("FaceAngle"), 2),
+        "club_path": _round(m.get("ClubPath"), 2),
+        "face_to_path": _round(m.get("FaceToPath"), 2),
+        "attack_angle": _round(m.get("AttackAngle"), 2),
+        "smash_factor": _round(m.get("SmashFactor"), 3),
+        "hang_time_s": _round(m.get("HangTime"), 2),
+        "impact_height": height,
+        "impact_offset": offset,
+        "curve": _round(m.get("Curve"), 2),
+        "spin_axis": _round(m.get("SpinAxis"), 2),
+        "spin_loft": _round(m.get("SpinLoft"), 2),
+        "max_height_yd": _round(m.get("MaxHeight"), 1, M_TO_YD),
+        "landing_angle": _round(m.get("LandingAngle"), 2),
+        "low_point_yd": _round(m.get("LowPointDistance"), 2, M_TO_YD),
+        "spin_index": _round(m.get("SpinIndex"), 3),
+        "smash_index": _round(m.get("SmashIndex"), 3),
+        "ball_speed_diff_mph": _round(m.get("BallSpeedDifference"), 2, MPS_TO_MPH),
+        "spin_rate_diff": _round(m.get("SpinRateDifference"), 1),
+        "club_category": m.get("DetectedClubCategory") or "",
+        "handedness": m.get("PlayerDexterity") or "",
+        "tee_position_x": _round(tee[0], 3),
+        "tee_position_y": _round(tee[1], 3),
+        "tee_position_z": _round(tee[2], 3),
+    }
 
 
-def _round(value, digits):
-    return round(value, digits) if value is not None else None
+def _impact_pair(source):
+    if not isinstance(source, dict):
+        return None, None
+    return finite_number(source.get("ImpactOffset")), finite_number(source.get("ImpactHeight"))
 
 
-def _club_speed_mph(value):
-    """Club speed (m/s -> mph), or None when the measurement has no usable value.
-
-    TrackMan sometimes reports ClubSpeed as NaN (the literal `NaN` float or the
-    string "nan") or leaves it empty; SQLite stores NaN as a poison 0.0 that
-    pollutes every average, so it must never reach the database.
-    """
-    if value is None or isinstance(value, bool):
+def _round(value, digits, factor=1):
+    value = finite_number(value)
+    if value is None:
         return None
-    if isinstance(value, str):
-        value = value.strip()
-        if not value:
-            return None
-        try:
-            value = float(value)
-        except ValueError:
-            return None
-    if not isinstance(value, (int, float)) or math.isnan(value):
-        return None
-    return _round(mps_to_mph(value), 2)
+    scaled = finite_number(value * factor)
+    return None if scaled is None else round(scaled, digits)
 
 
 def _date_str(value):

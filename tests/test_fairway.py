@@ -1,4 +1,5 @@
 import pandas as pd
+import json
 import pytest
 
 from shotledger import figures
@@ -80,7 +81,7 @@ def traces_of(fig):
 
 
 def circles_of(fig):
-    return [t for t in fig["data"] if t.get("name", "").endswith(("68%", "95%"))]
+    return [t for t in fig["data"] if t.get('meta', {}).get('zone') in ('68', '95')]
 
 
 def shots_traces(fig):
@@ -145,8 +146,8 @@ def test_95_and_68_overlays_match_pattern_shape_not_wider_axis_circles():
     Rotated map: carry is x (horizontal), side is y."""
     shots = make_shots("6 Iron", list(range(100, 140, 2)) * 2, [0.0] * 40)  # σ≈11.7 yd carry, 0 side
     fig = figures.fairway_dispersion(shots)["figure"]
-    e95 = next(t for t in circles_of(fig) if t["name"].endswith("95%"))
-    e68 = next(t for t in circles_of(fig) if t["name"].endswith("68%"))
+    e95 = next(t for t in circles_of(fig) if t["name"].endswith("2σ"))
+    e68 = next(t for t in circles_of(fig) if t["name"].endswith("1σ"))
     for e, lo, hi in ((e95, 44, 48), (e68, 21, 25)):
         assert max(e["y"]) - min(e["y"]) <= 1.0  # no side height to show
         assert lo <= max(e["x"]) - min(e["x"]) <= hi  # matches the carry spread's σ scale
@@ -167,17 +168,18 @@ def test_two_toggleable_circles_per_club_grouped_under_the_club():
     fig = figures.fairway_dispersion(two_club_shots())["figure"]
     circles = circles_of(fig)
     assert len(circles) == 4, "expected a 68% and a 95% circle per club"
-    for club in ("7 Iron 95%", "7 Iron 68%", "50 Wedge 95%", "50 Wedge 68%"):
+    for club in ("7 Iron 2σ", "7 Iron 1σ", "50 Wedge 2σ", "50 Wedge 1σ"):
         matches = [t for t in circles if t["name"] == club]
         assert matches, f"missing circle trace: {club}"
-        assert matches[0].get("legendgroup"), f"{club} must be toggleable via legendgroup"
+        assert matches[0]['legendgroup'] == club.rsplit(' ', 1)[0]
+        assert matches[0]['meta']['zone'] == ('68' if club.endswith('1σ') else '95')
 
 
 def test_all_clubs_shows_gap_band_between_disjoint_clubs():
     fig = figures.fairway_dispersion(two_club_shots())["figure"]
     bands = gap_bands(fig)
     assert len(bands) == 1
-    assert "gap" in bands[0]["text"]
+    assert "2σ" in bands[0]["text"] and "%" not in bands[0]["text"]
     assert len(gap_shapes(fig)) == 1
 
 
@@ -313,7 +315,7 @@ def test_68_circles_are_darker_than_95_circles():
 
     fig = figures.fairway_dispersion(two_club_shots())["figure"]
     traces = {t["name"]: t["line"]["color"] for t in circles_of(fig)}
-    assert lightness(traces["7 Iron 68%"]) < lightness(traces["7 Iron 95%"])
+    assert lightness(traces["7 Iron 1σ"]) < lightness(traces["7 Iron 2σ"])
 
 
 def test_95_zones_default_hidden_in_legend_only():
@@ -321,8 +323,8 @@ def test_95_zones_default_hidden_in_legend_only():
     alone on the canvas; the 95% waits in the legend for one click."""
     result = figures.fairway_dispersion(two_club_shots())
     vis = {t["name"]: t.get("visible", True) for t in circles_of(result["figure"])}
-    assert all(v is True for name, v in vis.items() if name.endswith("68%"))
-    assert all(v == "legendonly" for name, v in vis.items() if name.endswith("95%"))
+    assert vis["7 Iron 1σ"] is True
+    assert vis["7 Iron 2σ"] == "legendonly"
     assert result["zones"] == "68"
 
 
@@ -330,14 +332,40 @@ def test_zones_argument_selects_defaults():
     for zones, wanted in {"95": ("legendonly", True), "both": (True, True),
                           "none": ("legendonly", "legendonly")}.items():
         result = figures.fairway_dispersion(two_club_shots(), zones=zones)
-        vis = {t["name"][-3:]: t.get("visible", True) for t in circles_of(result["figure"])}
-        assert vis["68%"] == wanted[0] and vis["95%"] == wanted[1], f"zones={zones}"
+        vis = {t["name"]: t.get("visible", True) for t in circles_of(result["figure"])}
+        assert (vis["7 Iron 1σ"], vis["7 Iron 2σ"]) == wanted
         assert result["zones"] == zones
 
 
 def test_invalid_zones_rejected():
     with pytest.raises(ValueError):
         figures.fairway_dispersion(two_club_shots(), zones="everything")
+
+
+@pytest.mark.parametrize('builder', [figures.landing_overlay, figures.fairway_dispersion])
+def test_maps_with_missing_coordinates_show_only_pairs(builder):
+    shots = make_shots('Driver', [250, 500, None], [0, float('inf'), -99])
+    payload = builder(shots)
+    dots = next(t for t in payload['figure']['data'] if t['name'] == 'Driver')
+    assert len(dots['x']) == len(dots['y']) == len(dots['customdata']) == 1
+    assert not circles_of(payload['figure'])
+    json.dumps(payload, allow_nan=False)
+    empty = builder(shots.iloc[1:])
+    assert empty['clubs'] == [] and empty['figure']['data'] == []
+    assert empty['figure']['layout']['annotations']
+    assert empty.get('default') is None
+
+
+def test_scatter_centres_use_only_plotted_pairs():
+    shots = make_shots('PW', [100, 200, None], [0, None, 80])
+    for fig in [figures.dispersion_scatter(shots), *figures.club_session_scatters(shots).values()]:
+        assert all(t['x'] == [0] and t['y'] == [100] for t in fig['data'])
+    assert figures.distance_box(shots)['data'][0]['x'] == [100, 200]
+
+
+def test_single_pair_is_in_fairway_view_even_with_large_side_value():
+    fig = figures.fairway_dispersion(make_shots('Driver', [200], [52]))['figure']
+    assert fig['layout']['yaxis']['range'][1] >= 52
 
 
 def test_extra_height_shows_fairway_not_stretch():
@@ -380,4 +408,4 @@ def test_shot_dots_carry_side_panel_payload():
             assert isinstance(carry, float) and isinstance(side, float)
     # circle overlays are not clickable shot dots: no customdata there
     assert all("customdata" not in t for t in fig["data"]
-               if (t.get("name") or "").endswith(("68%", "95%")))
+               if (t.get("name") or "").endswith("σ"))

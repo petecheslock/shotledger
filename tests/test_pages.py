@@ -59,6 +59,8 @@ def test_club_page(loaded_client):
     resp = loaded_client.get("/club/7 Iron")
     assert resp.status_code == 200
     assert "156.7" in resp.text  # avg carry from the fixture
+    assert "Trimmed mean side (Middle 60, yd)" in resp.text
+    assert "Mean side (all measured)" in resp.text
     assert "Fixture Golf Club" in resp.text or "2026-12-01" in resp.text
 
 
@@ -141,7 +143,7 @@ def test_dispersion_zones_pref_roundtrip(loaded_client):
 
     # default: the 95% set ships hidden, one trace per club (fixture has 4)
     assert sorted(hidden_traces(loaded_client.get("/").text)) == [
-        "50 Wedge 95%", "7 Iron 95%", "8 Iron 95%", "Pitching Wedge 95%"]
+        "50 Wedge 2σ", "7 Iron 2σ", "8 Iron 2σ", "Pitching Wedge 2σ"]
     resp = loaded_client.post("/prefs", json={"dispersion_zones": "both"},
                               headers={"origin": "http://testserver"})
     assert resp.status_code == 200 and resp.json()["dispersion_zones"] == "both"
@@ -183,7 +185,8 @@ def test_dispersion_page(loaded_client):
     # raw vs robust shown side by side
     assert "Robust" in resp.text
     # improvement summary present
-    assert "improving" in resp.text.lower() or "steady" in resp.text.lower() or "more sessions" in resp.text.lower()
+    assert "Observed spread by practice period" in resp.text
+    assert "Early shots / dates" in resp.text
 
 
 def test_dispersion_page_shows_aim_zone(loaded_client):
@@ -191,8 +194,8 @@ def test_dispersion_page_shows_aim_zone(loaded_client):
     assert resp.status_code == 200
     assert "Aim zone" in resp.text
     # headline radius columns exist
-    assert "95% circle radius" in resp.text
-    assert "68% circle radius" in resp.text
+    assert "Wider axis (2σ)" in resp.text
+    assert "Wider axis (1σ)" in resp.text
     # ellipses are drawn on the landing charts
     assert "ellipse" in resp.text or "circle" in resp.text.lower()
 
@@ -492,3 +495,66 @@ def test_sparse_history_embeds_no_nan_or_infinity(sparse_session_client, path):
     assert resp.status_code == 200
     found = _BAD_JSON_TOKEN.findall(resp.text)
     assert not found, f"{path} embedded invalid JSON tokens: {set(found)}"
+
+
+def test_overview_counts_and_club_drilldown_share_scope(sparse_session_client):
+    client = sparse_session_client
+    store = Store(client.app.state.data_dir / "shotledger.db")
+    store.upsert_report("empty-report")
+    assert client.get("/").context["headline"]["practice_dates"] == 2
+    page = client.get("/?from=2026-11-08&to=2026-11-08")
+    assert page.context["headline"]["practice_dates"] == page.context["headline"]["reports"] == 1
+    assert '/club/7%20Iron?from=2026-11-08&amp;to=2026-11-08' in page.text
+    for query in ("?scope=latest", "?since=2026-11-08", "?from=2026-11-08&to=2026-11-08"):
+        detail = client.get("/club/7%20Iron" + query)
+        assert detail.context["stat"]["shots"] == 1
+        assert "2026-11-01" not in detail.text
+    assert client.get("/club/7%20Iron?from=2026-11-08&to=2026-11-01").status_code == 400
+
+
+def test_missing_measurements_keep_shot_and_render_dash_on_each_page(tmp_path):
+    store = Store(tmp_path / 'shotledger.db')
+    store.upsert_report('contact')
+    store.append_shots([{'club': 'PW', 'session_date': '2026-12-01', 'report_id': 'contact',
+                         'shot_id': 'one', 'impact_height': 0.001, 'impact_offset': 0.0}])
+    c = TestClient(create_app(tmp_path))
+    for path in ('/', '/dispersion', '/trends', '/club/PW', '/report/contact', '/shots'):
+        resp = c.get(path)
+        assert resp.status_code == 200
+        assert '>nan<' not in resp.text and '>None<' not in resp.text
+        assert not _BAD_JSON_TOKEN.search(resp.text)
+        if path in ('/', '/dispersion', '/report/contact'):
+            assert 'No shots with both carry and side measurements' in resp.text
+    assert c.get('/api/stats').json()[0]['shots'] == 1
+    assert c.get('/api/stats').json()[0]['side_stdev'] is None
+    shot = c.get('/shots?cols=impact_height,impact_offset').context['shots'][0]
+    assert shot['impact_height'] == 1 and shot['impact_offset'] == 0  # mm, not rounded metres
+
+
+def test_shots_list_uses_millimetres_for_face_contact(loaded_client):
+    page = loaded_client.get('/shots?cols=impact_height,impact_offset')
+    row = next(r for r in page.context['shots'] if r['shot_id'] == '88edef92-702c-4d1e-8cfe-1b94f91fd809')
+    assert (row['impact_height'], row['impact_offset']) == (-8, 1)
+
+
+def test_report_restores_contact_only_shot_but_not_source_deleted_shot(loaded_client):
+    root = loaded_client.app.state.data_dir
+    raw = root / "raw" / f"{REPORT_ID}.json"
+    payload = json.loads(raw.read_text())
+    strokes = payload["StrokeGroups"][0]["Strokes"]
+    present, removed = strokes[0]["Id"], strokes[1]["Id"]
+    strokes[0]["Measurement"].pop("Carry")
+    del strokes[1:]
+    del payload["StrokeGroups"][1:]
+    raw.write_text(json.dumps(payload))
+    store = Store(root / "shotledger.db")
+    store.hide_shots(REPORT_ID, [present, removed])
+    store.rebuild_from_raw(raw.parent)
+    page = loaded_client.get(f"/report/{REPORT_ID}")
+    assert page.context["shots_n"] == 0
+    assert f'data-shot="{present}"' in page.text
+    assert f'data-shot="{removed}"' not in page.text
+    assert 'id="manage-status"' in page.text
+    restored = loaded_client.post(f"/api/reports/{REPORT_ID}/shots/unhide", json={"shot_ids": [present]})
+    assert restored.json() == {"restored": 1, "visible": 1}
+    assert 'onclick="unhideAllHidden()"' not in loaded_client.get(f"/report/{REPORT_ID}").text

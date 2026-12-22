@@ -38,14 +38,14 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 
 - **Overview** — club stats (longest/middle/shortest, left/right bias, dispersion),
   distance box plots, TrackMan-style dispersion map: shots on a 25-yd sample fairway
-  with centerline, per club or all clubs with 68%/95% coverage ellipses and gapping
+  with centerline, per club or all clubs with 1σ/2σ per-axis spread ellipses and gapping
   bands; scope switch: all / latest sessions, or any start → finish date range
   with one-click last 1/3/6/12-month presets
 - **Trends** — carry and dispersion across sessions (fills in as you add reports)
 - **Dispersion** — your **aim window** per club (the yard box you actually cover,
-  bounded by your real left/right/short/long extremes), the 1σ/2σ ellipses and 95%
-  circle overlaid on the landing pattern (pick one club at a time onto a to-scale
-  sample green), raw-vs-robust spread, and improvement per club across sessions
+  bounded by your measured left/right/short/long extremes), the 1σ/2σ ellipses
+  overlaid on the landing pattern, raw-vs-robust spread, and observed changes
+  per club across practice dates with sample counts
 - **Shots** — filterable, sortable shot table + CSV export
 - **Links** — every share URL you've scraped, when you first got it, whether it still
   opens, and what's archived locally; **Check links** re-opens them all, and the table
@@ -61,6 +61,9 @@ Shot-filter endpoints accept `scope=all|latest`, `club`, inclusive `from`/`to` I
 dates, and the legacy `since` lower bound (an ISO date or relative window such as
 `30d`). Explicit date bounds select a bounded range and cannot be combined with
 `scope=latest`; reversed ranges and conflicting `since`/`from` values are rejected.
+Latest means the latest visible practice **date**, including multiple reports on
+that day. The Overview's report and date counts reflect its filters; opening a
+club from that table keeps the same date selection.
 The same parameters are documented
 in OpenAPI at `/api/openapi.json`.
 
@@ -178,8 +181,9 @@ Per club: shots, longest / avg / middle (median) / typical carry (Middle 60) /
 shortest carry, left/right bias (`avg_side`, trimmed mean so a shank can't skew it),
 dispersion size (`side_stdev`), and push/pull counts. **Typical carry (Middle 60)**
 is the mean after removing the shortest and longest 20% of shots (or the plain mean
-with fewer than five shots); it estimates central distance, not spread. The separate
-**68% dispersion band** is approximately middle ± 1σ and describes shot spread.
+with fewer than five measured carries); it estimates central distance, not spread.
+The club summary's `avg_side` trims both tails; the history's `avg_side` is the
+arithmetic mean for the date. Sample spread is unavailable below two measurements.
 
 Everything viewable is exportable from the browser: the Shots page downloads
 `shots.csv` for the current filter, and `/links.csv` / `/links.jsonl` carry the link
@@ -212,18 +216,12 @@ it's the simplest thing to aim with: stand so the width clears the trouble on bo
 sides, and read the depth to know whether the front bunker or the back of the green
 is the real threat.
 
-**Window vs the oval.** A window is built from extremes, so it can only grow as you
-scrape more sessions — the 11th range session cannot shrink your 10-session box.
-Early on it's a thin rectangle whose corners are set by a couple of lucky shots; as
-samples build, the corners you never actually hit stay empty and the real shape
-becomes the **oval** the 1σ/2σ ellipses describe. That's expected, not regression.
-Both are drawn together on the dispersion page — green box = window, blue/orange =
-ellipses, purple = the headline 95% circle — so you can watch them converge:
-
-- box **much bigger** than the ellipse → one bad shot is defining your window; play
-  from the `robust_*` numbers instead.
-- ellipse **bigger** than the box → you just haven't hit enough shots with that club
-  yet, so the box is flattering you.
+**Window vs the oval.** The window summarizes observed extremes. Each ellipse
+extends one or two sample standard deviations along each axis. It neither
+estimates joint coverage nor bounds future misses. For compatibility, existing
+API keys ending in `_68`/`_95` and zone preferences `68`/`95` still select the
+1σ/2σ geometry. `worst_case_from_aim_yd` is twice the wider axis's standard
+deviation; `worst_case_from_target_yd` adds the absolute mean side bias.
 
 The same data is served at `GET /api/dispersion/window`.
 
@@ -414,6 +412,12 @@ rebuilds everything the db held:
 cp /path/to/archive/*.json ./data/raw/
 uv run shotledger serve   # then press "Rebuild database" on /links
 ```
+
+For an existing library, **Links → Rebuild database** also re-reads contact
+measurements skipped by older parsers and reconciles activity/share IDs from
+archived reports. Refreshing a report replaces its visible shots with the latest
+source snapshot; local hides remain in effect. A shot removed or hidden upstream
+cannot be restored locally unless it returns in a subsequent source snapshot.
 
 To bring hidden shots back with the rest, clear the tombstones first
 (`DELETE FROM hidden_shots` in `shotledger.db`) and then rebuild.

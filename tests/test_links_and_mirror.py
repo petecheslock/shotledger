@@ -305,6 +305,24 @@ def test_mirror_all_skips_pages_that_exist(tmp_path, sample_report):
     assert "StrokeGroups" in rewritten[0].read_text()
 
 
+def test_mirror_rebuild_prefers_current_snapshot_over_old_link_copy(tmp_path, sample_report):
+    scrape(tmp_path, sample_report, url=ACTIVITY_URL)
+    raw = tmp_path / 'raw'
+    (raw / f'{ACTIVITY_ID}.json').write_text(json.dumps(dict(sample_report, oldSnapshot=True)))
+    [page] = mirror_all(tmp_path, get=make_get(_bodies()))
+    assert page.stem == REPORT_ID
+    assert 'oldSnapshot' not in page.read_text()
+
+
+def test_all_upstream_hidden_report_still_has_session_page(tmp_path, sample_report):
+    ids = [s['Id'] for g in sample_report['StrokeGroups'] for s in g['Strokes']]
+    scrape(tmp_path, dict(sample_report, Settings={'HiddenShots': ids}), url=ACTIVITY_URL)
+    client = TestClient(create_app(data_dir=tmp_path))
+    response = client.get(f'/report/{REPORT_ID}')
+    assert ACTIVITY_URL.split('?')[0] in response.text
+    assert '2026-12-01' in response.text
+
+
 def test_mirror_page_has_only_its_own_base(tmp_path, sample_report):
     """One `<base>`, and it is ours.
 

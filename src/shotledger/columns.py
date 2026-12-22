@@ -1,6 +1,6 @@
 """Column catalog for the shot list: defaults plus selectable extras."""
 
-import math
+from .units import finite_number
 
 # (column key, display label) — key must exist in shots rows.
 ALL_COLUMNS = [
@@ -98,15 +98,20 @@ def format_metric(value, key):
     """Round a shot metric for display, or return it unchanged if unformatted.
     Used as the Jinja filter `value | metric("carry_yd")`, hence value first.
 
-    NaN arrives as a plain float from pandas records; it is shown as nothing,
-    never as "nan".
+    Unusable numeric measurements, including non-finite legacy values, are blank.
     """
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    if key in TEXT_COLUMNS or key not in LABELS:
+        return value
+    number = finite_number(value)
+    if number is None:
         return None
-    if key not in METRIC_DP or not isinstance(value, (int, float)):
+    if key not in METRIC_DP:
         return value
     dp = METRIC_DP[key]
-    out = round(value * METRIC_SCALE.get(key, 1), dp)
+    scaled = finite_number(number * METRIC_SCALE.get(key, 1))
+    if scaled is None:
+        return None
+    out = round(scaled, dp)
     if dp == 0:
         out = int(out)
     return 0 if out == 0 else out  # normalise -0 to 0

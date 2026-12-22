@@ -1,7 +1,9 @@
 """Server-rendered dashboard pages (Jinja2) for the ShotLedger app."""
 
 import json
+import math
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
@@ -11,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from .. import figures
 from ..archive import archive_links, build_records
 from ..clubs import sort_clubs
-from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS,
+from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, METRIC_SCALE, TEXT_COLUMNS,
                        format_metric, resolve_columns)
 from ..mirror import mirrored_report_ids
 from ..stats import (MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL, club_history,
@@ -19,6 +21,15 @@ from ..stats import (MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL, club_history,
 from ..urlutil import parse_share_url
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+
+def _display_value(value):
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return "—"
+    return value
+
+
+templates.env.finalize = _display_value
 # {{ value | metric("carry_yd") }} in templates: the sidebar's rounding rules
 # (whole yards/mph/rpm, smash to 2 dp, impact in mm) applied server-side too.
 templates.env.filters["metric"] = format_metric
@@ -97,20 +108,22 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     @app.get("/", response_class=HTMLResponse)
     def overview(request: Request):
         shots = load_shots_fn(request)
-        reports = store_fn().list_reports()
-        if shots.empty and reports.empty:
+        if shots.empty and store_fn().list_reports().empty:
             return templates.TemplateResponse(request, "empty.html.jinja", {"active": ""})
         stats = club_stats(shots)
         headline = {
             "shots": int(shots["carry_yd"].size),
-            "sessions": int(reports["report_id"].nunique()) if not reports.empty else 0,
+            "reports": int(shots["report_id"].nunique()),
+            "practice_dates": int(shots["session_date"].replace("", None).nunique()),
             "clubs": int(shots["club"].nunique()),
             "date_range": _date_range(shots),
         }
         return templates.TemplateResponse(request, "overview.html.jinja", {
             "headline": headline,
+            "club_query": urlencode([(k, request.query_params[k]) for k in
+                                    ("scope", "from", "to", "since") if request.query_params.get(k)]),
             "stats": stats.to_dict(orient="records"),
-            "distance_fig": figures.distance_box(shots) if not shots.empty else None,
+            "distance_fig": figures.distance_box(shots) if stats["carry_shots"].any() else None,
             "fairway": _fairway(request, shots) if not shots.empty else None,
             **_date_params(request),
             "active": "overview",
@@ -118,10 +131,10 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
 
     @app.get("/club/{club_name}", response_class=HTMLResponse)
     def club_page(request: Request, club_name: str):
-        shots = store_fn().load_shots(club=club_name)
+        shots = load_shots_fn(request, club_override=club_name)
         if shots.empty:
             from ..api import _error_page
-            return _error_page(f"No shots stored for club “{club_name}”.")
+            return _error_page(f"No shots for club “{club_name}” in the selected scope.")
         stats = club_stats(shots)
         history = club_history(shots).sort_values("session_date", ascending=False)
         param_cols = ["spin_rate_rpm", "launch_angle", "club_speed_mph",
@@ -131,6 +144,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
                   .reset_index().sort_values("session_date", ascending=False))
         return templates.TemplateResponse(request, "club.html.jinja", {
             "club": club_name,
+            "date_range": _date_range(shots),
             "stat": stats.to_dict(orient="records")[0],
             "history": history.to_dict(orient="records"),
             "params": params.to_dict(orient="records"),
@@ -290,13 +304,13 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
     def report_page(request: Request, report_id: str):
         shots = store_fn().load_shots(club=None).query("report_id == @report_id")
         hidden = store_fn().hidden_shots(report_id)
-        if shots.empty and hidden.empty:
+        meta = store_fn().report_metadata().get(report_id, {})
+        if shots.empty and hidden.empty and not meta:
             from ..api import _error_page
             return _error_page(f"No stored shots for report {report_id}.")
         stats = club_stats(shots)
         data_dir = _data_dir(request)
         mirrored = (data_dir / "mirror" / f"{report_id}.html").exists()
-        from ..mirror import report_payload_path
         from ..api import hidden_shot_rows
         hidden_rows, hidden_error = [], None
         if not hidden.empty:
@@ -305,20 +319,20 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
                 hidden_rows = hidden_shot_rows(store_fn(), data_dir, report_id)
             except FileNotFoundError as exc:
                 hidden_error = str(exc)
+                hidden_rows = hidden.assign(restorable=False).to_dict(orient="records")
         return templates.TemplateResponse(request, "report.html.jinja", {
             "report_id": report_id,
             "shots_n": len(shots),
             "session_date": shots["session_date"].max() if not shots.empty
-                            else (hidden_rows[0].get("session_date") if hidden_rows else "—"),
+                            else meta.get('session_date') or '—',
             "stats": stats.to_dict(orient="records"),
             "fairway": _fairway(request, shots) if not shots.empty else None,
-            "distance_fig": figures.distance_box(shots) if not shots.empty else None,
+            "distance_fig": figures.distance_box(shots) if stats["carry_shots"].any() else None,
             "manage": {
                 "shots": shots.to_dict(orient="records"),
                 "hidden": hidden_rows,
                 "hidden_error": hidden_error,
-                # without the raw JSON there is nothing to restore from
-                "restorable": report_payload_path(data_dir, report_id) is not None,
+                "restorable": any(row["restorable"] for row in hidden_rows),
             },
             "link": _report_link(store_fn(), report_id, mirrored=mirrored),
             "active": "overview",
@@ -353,7 +367,11 @@ def _display_shots(df: pd.DataFrame, columns: list[str]):
     for col in columns:
         if col in TEXT_COLUMNS:
             continue
-        out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
+        numbers = pd.to_numeric(out[col], errors="coerce")
+        if col in METRIC_SCALE:
+            out[col] = [format_metric(n, col) for n in numbers]
+        else:
+            out[col] = numbers.round(2)
     records = out[columns].to_dict(orient="records")
     # the row-click sidebar addresses a shot by these, even when the user
     # has deselected those columns

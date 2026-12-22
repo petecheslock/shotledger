@@ -1,6 +1,23 @@
 # TODO
 
-Things to fix later. Add entries with `- [ ]`, check off when done.
+## Active roadmap — implementation order
+
+| Order | Deliverable | Ready when |
+|---|---|---|
+| Done | Correct the dispersion labels | Both maps now label 1σ/2σ per-axis spread. Existing API and preference keys remain compatible. |
+| 2 | **4. Carry by club** | Overview and Report show the same finite carries, count, range and Typical carry as the table; sparse clubs remain readable. |
+| 3 | **10. Personal strike profile and gapping** | Show what near-centre contact produces for each club over time; verify examples against remembered strikes, then calculate adjacent gaps. Speed and handicap are context only. |
+| 4 | **6. Trends** | Show descriptive changes by club and period, shot counts **and** practice dates. Defer statistical improvement verdicts. |
+| 5 | **9. Impact** | Verify coordinates and missing-data counts with dots first; release density only after checking browser rendering and installed assets. |
+| 6 | **7. Chat** | Demonstrate one complete read-only question → tool → result → answer on the intended endpoint before building the UI. |
+
+**Closed:** 1–3 (ordering, terminology, date scope), 5 (map controls), 8 (accepted equal-scale layout). The dispersion label correction is independent of the layout decision.
+
+[Implementation review: evidence, sequence and release checks](docs/plans/2026-12-22-implementation-review.md) · [Current gapping contract and fixture results](docs/plans/2026-12-22-well-struck-gapping-design.md#current-build-contract)
+
+## Historical backlog and investigation notes
+
+The active roadmap above supersedes older status notes, sample policies and proposed execution orders below. The historical measurements are retained for comparison; they are not acceptance criteria.
 
 Technical items are listed **in planned execution order** (structural dependencies
 first). Planned features have independent numbers; the current execution order
@@ -1010,7 +1027,7 @@ with reasoning is at the bottom.
   since/until filter API (item 3); improvement questions also get better
   answers once the item 6 trend machinery exists.
 
-- [ ] **8. Dispersion map: taller corridor + dynamic side window (it reads cramped)**
+- [x] **8. Dispersion map: taller corridor proposal closed; equal-scale alternative accepted**
   > 2026-12-22: **OPEN ONLY IF THE ORIGINAL DESIGN IS STILL WANTED.** The old
   > square view, `X_HALF`, and fixed 520px fairway layout no longer exist. The
   > current map is rotated so carry runs horizontally and side vertically;
@@ -1874,7 +1891,7 @@ with reasoning is at the bottom.
 
 ---
 
-## Current execution order (revised 2026-12-22, second pass)
+## Historical execution order (second pass; superseded)
 
 0. **Paperwork first — no code, removes two gates and real scope.**
    Close item 8 as an accepted alternative; close item 9's packaging gate; delete
@@ -1894,7 +1911,7 @@ with reasoning is at the bottom.
 5. **Implement item 7** — still last, but run the two-curl `--jinja` tool-calling
    check early and cheaply so the fallback decision is known before the build.
 
-## Done and remaining
+## Historical status snapshot (second pass; superseded)
 
 **Done:** items 1, 2, 3, and 5; the Middle 60 terminology work; bounded date
 filters and validation; OpenAPI filter documentation; regression tests; and the

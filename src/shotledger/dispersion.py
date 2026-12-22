@@ -2,7 +2,7 @@
 
 Conventions follow TrackMan's own shot-analysis guidance:
 - left/right and front/back (carry) dispersions are reported per axis
-- mean ± 1σ contains ~68% of shots, ± 2σ ~95%
+- σ is the sample standard deviation for a measured axis
 - "middle" is the center of the pattern (what you actually hit on average),
   which drives aim strategy more than the intended target does
 - robust versions exclude the worst misses so a shank doesn't define a club
@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .clubs import sort_values
+from .stats import _finite_distances
 
 GLOSSARY = [
     ("Typical carry (Middle 60)",
@@ -19,15 +20,15 @@ GLOSSARY = [
      "20% of shots. With fewer than five shots, trimming is a no-op and this is "
      "the plain mean. It is a distance estimate, not a 68% dispersion band."),
     ("σ (sigma / standard deviation)",
-     "The typical distance of your shots from their average, in yards. About 2 out "
-     "of 3 shots land within ±1σ, and roughly 19 out of 20 within ±2σ. Smaller = tighter."),
+     "Spread around the mean on one axis, in yards. A smaller value means a "
+     "tighter pattern on that axis. At least two measurements are needed."),
     ("Middle / center of pattern",
      "Where your shots actually land on average — not where you aim. If your middle "
      "is left of the target line, you're hitting a pattern that starts left; aim "
      "accordingly or fix the cause."),
     ("1σ window (typical miss)",
-     "middle − 1σ to middle + 1σ: the band that catches about 68% of your shots. "
-     "This is the honest 'typical result' for the club."),
+     "The range from one side standard deviation below the average side value "
+     "to one standard deviation above it."),
     ("Left/right σ",
      "Side-to-side spread measured perpendicular to the target line. Negative side "
      "values are left, positive are right (right-handed player)."),
@@ -35,54 +36,41 @@ GLOSSARY = [
      "Carry-distance spread along the target line — how much your strikes vary in "
      "length, in yards."),
     ("Raw vs robust",
-     "Raw includes every shot. Robust excludes your worst few misses by distance "
-     "from the pattern centre (up to 10% total, with a minimum sample kept), then "
+     "Raw includes every finite measurement on each axis. Robust excludes the "
+     "most distant values on each axis separately (up to 10%, with a minimum sample kept), then "
      "recalculates spread. This differs from Typical carry (Middle 60), which trims "
      "20% from each tail of sorted carry distances to estimate central distance. "
      "A big gap between raw and robust suggests occasional catastrophe rather than "
      "general looseness."),
     ("% of carry",
      "Dispersion divided by average carry distance. Lets a wedge and a 7-iron be "
-     "compared fairly, and shows whether the game is truly tightening up."),
+     "compared relative to their different carry distances."),
     ("Rolling window",
-     "Each point averages the last N shots (default 20) instead of one session, so "
-     "trends aren't distorted by small sample sizes."),
+     "Each rolling spread averages distances from a moving centre, using the last "
+     "N shots with both measurements (default 20)."),
     ("Aim point",
      "Where to actually point the club: your center of pattern for that club. The "
      "pin is where you want the ball to end up; the aim point is where your shots "
      "start. They differ by your bias."),
-    ("68% / 95% circle",
-     "A circle around your aim point that catches about 68% (typical shots) or 95% "
-     "(nearly everything, including your misses) of shots with that club. Lay it "
-     "over the green: anywhere trouble sits inside the circle, don't throw darts there."),
-    ("Worst case from aim",
-     "2σ: the furthest a bad shot can realistically finish from where you aimed. "
-     "Keep hazards outside this radius from your aim point and even your worst "
-     "misses stay in play."),
-    ("Worst case from target",
-     "|bias| + 2σ: the same bad shot measured from the target line instead of from "
-     "where you aimed. With a side bias these differ — if you aim at the pin and "
-     "your pattern leans right, this is the number that says whether the bunker "
-     "right of the green is in play."),
+    ("1σ / 2σ per-axis spread",
+     "The ellipse extends one or two standard deviations from the centre along "
+     "each axis. It does not predict the percentage of shots that will land inside."),
+    ("Wider-axis 2σ distance",
+     "Twice the larger of the side and carry standard deviations, in yards. "
+     "Shots can finish beyond this distance."),
+    ("Wider-axis 2σ distance plus bias",
+     "The wider-axis 2σ distance plus the absolute average side offset from the target line."),
     ("Aim window",
      "The rectangular yard box your club has actually covered: bounded by your "
      "most-left, most-right, shortest and longest shots with that club. Unlike the "
      "sigma bands it makes no distribution assumption — it is exactly what you hit. "
      "Aim at the centre of the box and the whole box is your acceptable result."),
-    ("Window vs 95% ellipse",
-     "The window is what you have really hit; the 95% ellipse is what a normal "
-     "distribution predicts you would hit. If the window is much bigger than the "
-     "ellipse, one bad shot is stretching it (check the robust window). If the "
-     "ellipse is bigger, your sample is small or your misses are clustered tightly "
-     "with a long tail."),
+    ("Window vs 2σ ellipse",
+     "The window uses observed extremes. The ellipse uses the spread about each "
+     "axis mean. Neither gives an upper bound for future misses."),
     ("How the window changes as you add shots",
-     "A window is made of extremes, so it only ever grows as you scrape more — the "
-     "11th session cannot make your 10-session box smaller. Early on it is a thin "
-     "rectangle because the corners are set by a handful of shots; as samples build "
-     "the corners you never hit stay empty and the real shape becomes the oval the "
-     "ellipses describe. That is expected, not drift. Read the window as the simple "
-     "'what must my aim clear' box and the 2σ ellipse as the settled shape — they "
-     "should converge, and the robust window tells you which one is lying."),
+     "Adding shots to the same selection can expand the raw window if a new shot "
+     "sets an extreme. The standard deviations may increase or decrease."),
 ]
 
 _MIN_ROBUST_SHOTS = 8
@@ -103,30 +91,42 @@ def _robust_mask(values: np.ndarray, center: float) -> np.ndarray:
     return keep
 
 
+def _axis_values(group):
+    valid = _finite_distances(group)
+    return (valid['carry_side_yd'].dropna().to_numpy(dtype=float),
+            valid['carry_yd'].dropna().to_numpy(dtype=float))
+
+
+def landing_pairs(shots):
+    """Rows with both coordinates measured, in their original order."""
+    if shots.empty:
+        return shots
+    return _finite_distances(shots).dropna(subset=["carry_side_yd", "carry_yd"])
+
+
 def _club_stats(g: pd.DataFrame):
-    sides = g["carry_side_yd"].to_numpy(dtype=float)
-    carries = g["carry_yd"].to_numpy(dtype=float)
-    middle = float(np.mean(sides))
-    median_carry = float(np.median(carries))
+    sides, carries = _axis_values(g)
+    middle = np.mean(sides) if len(sides) else np.nan
+    median_carry = np.median(carries) if len(carries) else np.nan
     keep = _robust_mask(sides, middle)
     r_sides = sides[keep]
     keep_c = _robust_mask(carries, median_carry)
     r_carries = carries[keep_c]
-    avg_carry = float(np.mean(carries))
-    lr_sigma = float(np.std(sides, ddof=1)) if len(sides) > 1 else 0.0
+    avg_carry = np.mean(carries) if len(carries) else np.nan
+    lr_sigma = np.std(sides, ddof=1) if len(sides) > 1 else np.nan
+    fb_sigma = np.std(carries, ddof=1) if len(carries) > 1 else np.nan
     return {
-        "shots": int(len(sides)),
+        "shots": len(g), "side_shots": len(sides), "carry_shots": len(carries),
         "shots_used_robust": int(keep.sum()),
         "middle_side": _r(middle),
         "middle_side_robust": _r(np.mean(r_sides)) if len(r_sides) else None,
         "avg_carry_yd": _r(avg_carry),
         "lr_sigma": _r(lr_sigma),
         "lr_sigma_robust": _r(np.std(r_sides, ddof=1)) if len(r_sides) > 1 else None,
-        "fb_sigma": _r(np.std(carries, ddof=1)) if len(carries) > 1 else 0.0,
+        "fb_sigma": _r(fb_sigma),
         "fb_sigma_robust": _r(np.std(r_carries, ddof=1)) if len(r_carries) > 1 else None,
         "lr_sigma_pct": _r(lr_sigma / avg_carry * 100) if avg_carry else None,
-        "fb_sigma_pct": _r(np.std(carries, ddof=1) / avg_carry * 100)
-        if len(carries) > 1 and avg_carry else None,
+        "fb_sigma_pct": _r(fb_sigma / avg_carry * 100) if avg_carry else None,
         "window_lo": _r(middle - lr_sigma),
         "window_hi": _r(middle + lr_sigma),
         "bias_abs": _r(abs(middle)),
@@ -145,38 +145,40 @@ def dispersion_stats(shots: pd.DataFrame) -> pd.DataFrame:
 def aim_zone(shots: pd.DataFrame) -> pd.DataFrame:
     """One row per club: the 'lay this over the green' aiming guidance.
 
-    The pattern is an ellipse centered on your aim point (semi-axes = 1σ/2σ of
-    L/R and F/B spread). The headline circle radius uses the WIDER axis so the
-    single number never understates the risk; worst_case_from_aim_yd is how far
-    a 2σ miss can finish from where you aimed (|bias| + 2σ) — keep trouble
-    outside that and you're safe.
+    The legacy 68/95 keys give one/two sample standard deviations on each
+    axis. A wider-axis radius requires estimates on both axes.
     """
     if shots.empty:
         return pd.DataFrame()
     rows = []
     for club, g in shots.groupby("club"):
         s = _club_stats(g)
-        lr = s["lr_sigma"] or 0.0
-        fb = s["fb_sigma"] or 0.0
-        wider = max(lr, fb)
+        lr, fb = s["lr_sigma"], s["fb_sigma"]
+        wider = max(lr, fb) if lr is not None and fb is not None else None
         rows.append({
             "club": club,
             "shots": s["shots"],
+            "side_shots": s["side_shots"], "carry_shots": s["carry_shots"],
             "aim_side_yd": s["middle_side"],
             "aim_side_robust_yd": s["middle_side_robust"],
             "avg_carry_yd": s["avg_carry_yd"],
-            "semi_x_68": _r(lr), "semi_y_68": _r(fb),
-            "semi_x_95": _r(2 * lr), "semi_y_95": _r(2 * fb),
-            "radius_68": _r(wider),
-            "radius_95": _r(2 * wider),
-            # Measured from the aim point, as the glossary promises.
-            "worst_case_from_aim_yd": _r(2 * wider),
-            # Measured from the target line: the widest any miss can reach across
-            # the pin, which is what you check against a hazard guarding the green.
-            "worst_case_from_target_yd": _r(abs(s["middle_side"]) + 2 * wider),
+            "semi_x_68": lr, "semi_y_68": fb,
+            "semi_x_95": _r(2 * lr) if lr is not None else None,
+            "semi_y_95": _r(2 * fb) if fb is not None else None,
+            "radius_68": wider,
+            "radius_95": _r(2 * wider) if wider is not None else None,
+            "worst_case_from_aim_yd": _r(2 * wider) if wider is not None else None,
+            "worst_case_from_target_yd": _r(s["bias_abs"] + 2 * wider) if wider is not None else None,
         })
     df = pd.DataFrame(rows)
     return sort_values(df).reset_index(drop=True)
+
+
+def _window_edges(values):
+    if not len(values):
+        return np.nan, np.nan, np.nan, np.nan, 0
+    kept = values[_robust_mask(values, np.median(values))]
+    return values.min(), values.max(), kept.min(), kept.max(), len(kept)
 
 
 def aim_window(shots: pd.DataFrame) -> pd.DataFrame:
@@ -191,18 +193,14 @@ def aim_window(shots: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     rows = []
     for club, g in shots.groupby("club"):
-        sides = g["carry_side_yd"].to_numpy(dtype=float)
-        carries = g["carry_yd"].to_numpy(dtype=float)
-        keep_s = _robust_mask(sides, float(np.median(sides)))
-        keep_c = _robust_mask(carries, float(np.median(carries)))
-        left, right = float(sides.min()), float(sides.max())
-        short, long = float(carries.min()), float(carries.max())
-        r_left, r_right = float(sides[keep_s].min()), float(sides[keep_s].max())
-        r_short, r_long = float(carries[keep_c].min()), float(carries[keep_c].max())
+        sides, carries = _axis_values(g)
+        left, right, r_left, r_right, n_side = _window_edges(sides)
+        short, long, r_short, r_long, n_carry = _window_edges(carries)
         rows.append({
             "club": club,
-            "shots": int(len(sides)),
-            "shots_used_robust": int(min(keep_s.sum(), keep_c.sum())),
+            "shots": len(g), "side_shots": len(sides), "carry_shots": len(carries),
+            "robust_side_shots": n_side, "robust_carry_shots": n_carry,
+            "shots_used_robust": min(n_side, n_carry),
             "side_left_yd": _r(left),
             "side_right_yd": _r(right),
             "carry_short_yd": _r(short),
@@ -246,30 +244,28 @@ def rolling(shots: pd.DataFrame, window: int = 20) -> pd.DataFrame:
     if shots.empty:
         return pd.DataFrame()
     order = [c for c in ("session_date", "shot_time") if c in shots.columns]
-    df = shots.sort_values(order).reset_index(drop=True)
+    df = shots.sort_values(order, kind="stable").reset_index(drop=True)
     out = []
     for club, g in df.groupby("club"):
-        side = g["carry_side_yd"].to_numpy(dtype=float)
-        carry = g["carry_yd"].to_numpy(dtype=float)
-        mid_s = pd.Series(side).rolling(window, min_periods=3).mean().to_numpy()
-        mid_c = pd.Series(carry).rolling(window, min_periods=3).mean().to_numpy()
+        pairs = landing_pairs(g)
+        side, carry = pairs["carry_side_yd"], pairs["carry_yd"]
+        mid_s = side.rolling(window, min_periods=3).mean()
+        mid_c = carry.rolling(window, min_periods=3).mean()
         radius = np.hypot(side - mid_s, carry - mid_c)
-        spread = pd.Series(radius).rolling(window, min_periods=3).mean()
-        carry_r = pd.Series(carry).rolling(window, min_periods=3).mean()
+        spread = radius.rolling(window, min_periods=3).mean()
         keep_cols = [c for c in ("session_date", "shot_time", "club",
                                  "carry_side_yd", "carry_yd") if c in g.columns]
         part = g[keep_cols].copy()
-        part["center_side"] = _r(mid_s)
-        part["center_carry"] = _r(mid_c)
-        part["spread_yd"] = _r(spread.to_numpy())
-        part["spread_pct"] = _r((spread / carry_r * 100).to_numpy())
+        for key, metric in (("center_side", mid_s), ("center_carry", mid_c),
+                            ("spread_yd", spread), ("spread_pct", spread / mid_c * 100)):
+            part[key] = _r(metric.reindex(g.index).to_numpy())
         out.append(part)
     result = pd.concat(out)
-    return result.sort_values(order).reset_index(drop=True)
+    return result.sort_index().reset_index(drop=True)
 
 
 def improvement(history: pd.DataFrame) -> pd.DataFrame:
-    """First half vs second half of each club's sessions, with verdicts.
+    """Observed date-weighted means, split by practice date for each club.
 
     Ordered longest-club-first, like every other per-club table (clubs.py);
     groupby alone would hand back alphabetical clubs."""
@@ -279,34 +275,25 @@ def improvement(history: pd.DataFrame) -> pd.DataFrame:
     for club, g in history.sort_values("session_date").groupby("club"):
         half = max(1, len(g) // 2)
         early, late = g.iloc[:half], g.iloc[half:]
-        if len(g) < 2:
-            verdict = "need more sessions"
-        else:
-            verdict = _verdict(early["lr_sigma_robust"].mean(), late["lr_sigma_robust"].mean())
+        lr_early = early["lr_sigma_robust"].mean()
+        lr_late = late["lr_sigma_robust"].mean()
+        change = _r(lr_late - lr_early)
         rows.append({
             "club": club,
             "avg_carry_yd": _r(g["avg_carry_yd"].mean()),
-            "lr_sigma_early": _r(early["lr_sigma_robust"].mean()),
-            "lr_sigma_late": _r(late["lr_sigma_robust"].mean()),
+            "lr_sigma_early": _r(lr_early),
+            "lr_sigma_late": _r(lr_late),
             "fb_sigma_early": _r(early["fb_sigma_robust"].mean()),
             "fb_sigma_late": _r(late["fb_sigma_robust"].mean()),
-            "bias_early": _r(early["middle_side_robust"].abs().mean()),
-            "bias_late": _r(late["middle_side_robust"].abs().mean()),
+            "bias_early": _r(early["middle_side_robust"].dropna().abs().mean()),
+            "bias_late": _r(late["middle_side_robust"].dropna().abs().mean()),
             "sessions": len(g),
-            "lr_verdict": verdict,
+            "early_dates": len(early), "late_dates": len(late),
+            "early_shots": int(early['shots'].sum()), "late_shots": int(late['shots'].sum()),
+            "lr_change_yd": change,
+            "lr_verdict": f"{change:+.2f} yd observed" if change is not None else "Unavailable",
         })
-    return sort_values(pd.DataFrame(rows)).reset_index(drop=True)
-
-
-def _verdict(early, late) -> str:
-    if early is None or late is None or pd.isna(early) or pd.isna(late) or early == 0:
-        return "n/a"
-    delta = (late - early) / early * 100
-    if delta <= -10:
-        return "▼ improving"
-    if delta >= 10:
-        return "▲ getting wider"
-    return "→ steady"
+    return sort_values(pd.DataFrame(rows, dtype=object)).reset_index(drop=True)
 
 
 def _r(values):

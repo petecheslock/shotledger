@@ -1,9 +1,10 @@
 <div class="panel">
   <h2>Dispersion map</h2>
+  {% if fairway and fairway.clubs %}
   <div class="tabrow" id="{{ zones_id }}" title="Toggle the dispersion circles; the club buttons (or a legend click) toggle one club.">
-    <span class="muted" style="font-size:.8rem;align-self:center">Circles:</span>
-    <button data-zone="68">68%</button>
-    <button data-zone="95">95%</button>
+    <span class="muted" style="font-size:.8rem;align-self:center">Per-axis spread:</span>
+    <button data-zone="68">1σ</button>
+    <button data-zone="95">2σ</button>
   </div>
   <div class="tabrow" id="{{ clubs_id }}" title="Toggle clubs on the map; the axes never move."
        {% if fairway.clubs | length <= 1 %}style="display:none"{% endif %}>
@@ -18,7 +19,7 @@
   middle of a 25 yd-wide sample fairway (dashed): shots above/below it are in the
   rough. <b>Click a shot</b> to open its full details (and hide it from there).
   Click a club (or its legend entry) to show or hide it — <b>All</b> toggles
-  the whole set; the axes never move. Each club's 68% zone (dark) and 95% zone
-  (light) can be shown above. Shaded vertical bands mark yardage no club's 95%
-  zone covers.</p>
+  the whole set; the axes never move. Each ellipse extends one or two sample standard
+  deviations along each axis. Shaded bands mark gaps between 2σ carry intervals.</p>
+  {% else %}<p class="muted">No shots with both carry and side measurements in this selection.</p>{% endif %}
 </div>

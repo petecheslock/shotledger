@@ -67,7 +67,7 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
-    def load_shots(request: Request) -> pd.DataFrame:
+    def load_shots(request: Request, *, club_override=None) -> pd.DataFrame:
         """Direct-callable filter used by both JSON APIs and page routes.
 
         ``load_shots_data`` converts store validation errors to HTTP 400 responses
@@ -77,10 +77,10 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         return load_shots_data(
             scope=params.get("scope", "all"), since=params.get("since") or None,
             date_from=params.get("from") or None, date_to=params.get("to") or None,
-            club=params.get("club") or None)
+            club=club_override or params.get("club") or None)
 
     def documented_filters(
-        scope: str = Query(default="all", description="Session scope: all or latest"),
+        scope: str = Query(default="all", description="All visible shots or the latest visible practice date"),
         since: str | None = Query(
             default=None,
             description="Legacy inclusive lower date bound; accepts YYYY-MM-DD or 90d/6m/2y"),
@@ -112,6 +112,8 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 
     @app.get("/api/stats")
     def api_stats(filters: ShotFilters):
+        """Per-club statistics. avg_side trims 20% per tail; side_stdev uses all
+        finite side measurements. carry_shots and side_shots are measured counts."""
         return _records(club_stats(load_shots_data(*filters)))
 
     @app.get("/api/dispersion")
@@ -126,6 +128,8 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 
     @app.get("/api/dispersion/aim")
     def api_dispersion_aim(filters: ShotFilters):
+        """Per-axis sample spread. Legacy 68/95 keys denote 1σ/2σ, not joint
+        coverage. The worst_case keys describe 2σ distances, not limits on a miss."""
         from .dispersion import aim_zone
         return _records(aim_zone(load_shots_data(*filters)))
 
@@ -137,6 +141,8 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
 
     @app.get("/api/history")
     def api_history(filters: ShotFilters):
+        """Per club and practice date; avg_side is the arithmetic mean of
+        measured side distances. A sample standard deviation needs two values."""
         return _records(club_history(load_shots_data(*filters)))
 
     @app.get("/api/reports")
@@ -239,7 +245,10 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         raw_dir = data_dir / "raw"
         if not raw_dir.exists():
             raise HTTPException(404, f"No raw reports found in {raw_dir}.")
-        count = store().rebuild_from_raw(raw_dir)
+        try:
+            count = store().rebuild_from_raw(raw_dir)
+        except ValueError as exc:
+            raise HTTPException(409, f"Cannot rebuild from the raw archive: {exc}") from exc
         return {"rebuilt": count}
 
     @app.post("/api/mirror/rebuild")
@@ -375,6 +384,7 @@ def hidden_shot_rows(store, data_dir, report_id) -> list[dict]:
     for t in tombstones.to_dict(orient="records"):
         out.append({**by_id.get(t["shot_id"], {}),
                     "report_id": report_id, "shot_id": t["shot_id"],
+                    "restorable": t["shot_id"] in by_id,
                     "hidden_at": t["hidden_at"]})
     return out
 

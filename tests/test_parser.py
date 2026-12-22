@@ -68,9 +68,10 @@ def test_parse_report_skips_hidden_shots(sample_report):
     assert hidden not in {s["shot_id"] for s in shots}
 
 
-def test_parse_report_survives_shot_without_measurement(sample_report):
+def test_parse_report_skips_shot_without_measurement_or_contact(sample_report):
     report = copy.deepcopy(sample_report)
     del report["StrokeGroups"][0]["Strokes"][1]["Measurement"]
+    del report["StrokeGroups"][0]["Strokes"][1]["ImpactLocation"]
     shots = parse_report(report, ball_type=None, altitude=None, temperature=None)
     assert len(shots) == 39
 
@@ -90,3 +91,51 @@ def test_parse_report_nulls_unusable_club_speed(sample_report, bad):
     assert shots[0]["club_speed_mph"] is None
     # other shots keep their speeds
     assert all(s["club_speed_mph"] is not None for s in shots[1:])
+
+
+def _parse_one(**stroke):
+    return parse_report({"StrokeGroups": [{"Strokes": [{"Id": "s", **stroke}]}]})
+
+
+@pytest.mark.parametrize("carry", [None, "n/a", float("inf"), False])
+def test_measured_contact_survives_unusable_carry(carry):
+    row, = _parse_one(Measurement={"Carry": carry, "ImpactOffset": 0, "ImpactHeight": .002,
+                                   "CarrySide": 1500, "LaunchAngle": 12},
+                      ImpactLocation={"ImpactOffset": .02, "ImpactHeight": .03})
+    assert (row["impact_offset"], row["impact_height"]) == (0, .002)
+    assert row["carry_yd"] is None and row["carry_side_yd"] is None
+    assert row["launch_angle"] == 12
+
+
+@pytest.mark.parametrize("measurement", [None, {}, {"ImpactOffset": 0, "ImpactHeight": "Infinity"}])
+def test_secondary_contact_pair_survives_incomplete_measurement(measurement):
+    row, = _parse_one(Measurement=measurement,
+                      ImpactLocation={"ImpactOffset": -.001, "ImpactHeight": 0})
+    assert (row["impact_offset"], row["impact_height"]) == (-.001, 0)
+    assert row["carry_yd"] is None and row["spin_rate_rpm"] is None
+
+
+def test_incomplete_sources_do_not_combine_into_contact():
+    assert _parse_one(Measurement={"ImpactOffset": 0}, ImpactLocation={"ImpactHeight": 0}) == []
+
+
+def test_contact_with_total_but_no_carry_uses_total_as_distance_anchor():
+    row, = _parse_one(Measurement={"Total": 137160, "TotalSide": 1500},
+                      ImpactLocation={"ImpactOffset": 0, "ImpactHeight": 0})
+    assert row["carry_yd"] is None
+    assert row["total_yd"] == pytest.approx(150)
+    assert row["total_side_yd"] == pytest.approx(1.64, abs=.01)
+
+
+@pytest.mark.parametrize(("field", "value", "column"), [
+    ("SpinRate", "bad", "spin_rate_rpm"), ("BallSpeed", {}, "ball_speed_mph"),
+    ("ClubSpeed", "Infinity", "club_speed_mph"), ("TeePosition", 5, "tee_position_x"),
+    ("TeePosition", [0, [], 2], "tee_position_y"), ("MaxHeight", False, "max_height_yd"),
+    ("Total", "unknown", "total_yd"), ("BallSpeedDifference", 1e308, "ball_speed_diff_mph"),
+])
+def test_bad_optional_field_only_nulls_that_field(field, value, column):
+    row, = _parse_one(Measurement={"Carry": 137.16, field: value, "ImpactOffset": .005,
+                                   "ImpactHeight": 0, "LaunchAngle": 12})
+    assert row[column] is None
+    assert row["carry_yd"] == pytest.approx(150)
+    assert row["impact_offset"] == .005 and row["launch_angle"] == 12

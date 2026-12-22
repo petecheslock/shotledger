@@ -1,10 +1,23 @@
 """Unit conversions for TrackMan report data (API returns metric units)."""
 
+import math
+
 M_TO_YD = 1.0 / 0.9144
 MPS_TO_MPH = 2.2369362920544
 
 # The API sometimes reports distance-like values in millimetres.
 MM_TO_YD = M_TO_YD / 1000.0
+
+
+def finite_number(value):
+    """Read a finite measurement, including numeric strings used by some feeds."""
+    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
+        return None
+    try:
+        value = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def m_to_yd(meters: float) -> float:
@@ -33,6 +46,7 @@ def distance_to_yd(value):
     `scale_for_carry()` to pick the unit once per shot from its carry, then
     apply that to every distance on the shot.
     """
+    value = finite_number(value)
     if value is None:
         return None
     return value * MM_TO_YD if abs(value) > _MM_THRESHOLD else value * M_TO_YD
@@ -41,17 +55,17 @@ def distance_to_yd(value):
 def scale_for_carry(carry):
     """Return a converter for every distance on a shot with this carry.
 
-    The shot's carry is the only field whose magnitude reliably reveals the
-    feed's unit, so it decides for the whole shot. The returned callable
-    converts metres-or-millimetres to yards consistently, which keeps a small
-    side value from being misread as a huge one. With no carry to judge, it
-    falls back to the per-value heuristic.
+    Pass the total distance if the carry is unavailable. Either full distance
+    sets the scale for small side misses. With neither, the returned per-value
+    heuristic is suitable only for carry-sized distances.
     """
+    carry = finite_number(carry)
     if carry is None:
         return distance_to_yd
     factor = MM_TO_YD if abs(carry) > _MM_THRESHOLD else M_TO_YD
 
     def convert(value):
-        return None if value is None else value * factor
+        value = finite_number(value)
+        return None if value is None else finite_number(value * factor)
 
     return convert

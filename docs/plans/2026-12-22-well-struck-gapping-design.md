@@ -1,8 +1,32 @@
 # Well-struck iron gapping — product and implementation design
 
 Date: 2026-12-22  
-Status: researched and product decisions complete; not implemented  
+Status: not implemented; proposed personal strike profile
+
 Roadmap: `TODO.md` item 10
+
+## Current build contract
+
+**Question:** “When I make good contact with this club, what flight and carry do I usually get now?” Start from observable contact, then describe the golfer's own outcomes. A centred strike is evidence, not a verdict: a centred pull or a thin shot can still be a poor result. Don't define a good shot by its length and then report that good shots go farther.
+
+1. **Identify comparable strikes.** Within the existing visible-shot/date scope and supported bag, count finite impact pairs with `hypot(offset_m, height_m) ≤ radius_mm / 1000`, before rounding. Start with 16 mm as an inspectable near-centre proxy, with 10 and 5 mm alternatives. It is a seven-iron research precedent, not a universal sweet spot. No speed, smash, straightness or carry cutoff. Missing impact means **contact unknown**, even when ball speed is high. A known partial wedge can be well struck; keep it separate from stock-distance gapping where intent is known. When intent is unknown, label the mix rather than inferring intent from speed.
+2. **Describe the personal pattern.** Per club show near-centre / impact-measured counts, unknowns, dates and a linked shot list. Lead with median carry; alongside it show median lateral finish, launch angle, spin and smash. Use observed middle-half ranges (p25–p75, linear interpolation) to show variation when there are ≥5 finite observations for a metric; below five show the actual observations. Show metric-specific counts. Speed is optional context. Missing spin or speed must not erase evidence of contact. A centred shot outside the usual flight range remains in the profile and is worth inspecting, not silently disqualified. These summaries describe individual metrics, not a predicted joint flight or a confidence interval.
+3. **Let the profile evolve without moving the goalposts.** Use a rolling recent period (proposed starting view: last 90 calendar days ending on the latest visible practice date). Show the bounds, number of practice dates and an all-history option; never silently backfill a sparse period. Compare with the preceding equal-length, non-overlapping period for the same club, shot intent if known, and radius. Hold the contact definition fixed so both the *frequency* of near-centre strikes and their *outcomes* can improve. If only one date is available say so. When evaluating an individual shot against history, use only earlier practice dates; with none, show its measurements without a comparison.
+4. **Keep gapping downstream.** From the same `/api/gapping` and `/gapping` result, use mean finite carry for adjacent-club gaps; label it separately from median profile carry. Show selected radius, n, and shot IDs. The selected club highlights rather than filters the bag. Keep all seven bag positions, never bridge absent clubs, require ≥5 observed carries per side for a reviewable gap, and show null when no carry is available.
+5. **Check against measured shots.** In `tests/fixtures/sample_report.json` (one date, ten visible shots per club), `parser.parse_report` gives:
+
+   | Club | Within 5 / 10 / 16 mm | Median carry at 16 mm | Median smash at 16 mm |
+   |---|---:|---:|---:|
+   | 7 Iron | 0 / 4 / 9 | 158.0 yd | 1.365 |
+   | 8 Iron | 3 / 6 / 9 | 148.3 yd | 1.333 |
+   | Pitching Wedge | 2 / 5 / 7 | 121.8 yd | 1.235 |
+   | 50 Wedge | 1 / 5 / 9 | 108.2 yd | 1.168 |
+
+   At 16 mm there are **34 contact candidates and two reviewable pairs** (7i–8i, PW–50°). Adding the formerly proposed speed/smash gates left only 11 shots. Neither count establishes strike quality. Validate the proxy by reviewing examples the golfer remembers as flushed, thin, partial or off-centre across several dates, including disagreements. If remembered good strikes cluster away from face centre for a club, revisit its reference location using separate dates for checking it. Don't tune the radius to get pleasing yardage gaps.
+
+   Acceptance cases: centred slow swing, fast toe miss, centred pull, missing impact, missing speed, and the inclusive 3/4 mm boundary at 5 mm. New dates and hidden shots must update the visible profile; adding a later date must not change a comparison anchored to an earlier one. The specifications below are historical where they differ from this contract.
+
+## Original design (strict criteria and presentation reference)
 
 ## 1. Purpose and user question
 

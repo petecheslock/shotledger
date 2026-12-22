@@ -78,6 +78,16 @@ def test_empty_input_returns_empty_frame():
     assert aim_window(pd.DataFrame()).empty
 
 
+def test_window_keeps_independent_measurements_and_counts():
+    frame = pd.DataFrame({'club': ['PW'] * 3, 'carry_yd': [110, 120, np.inf],
+                          'carry_side_yd': [None, -np.inf, None]})
+    row = aim_window(frame).iloc[0]
+    assert row['shots'] == 3
+    assert row['depth_yd'] == row['robust_depth_yd'] == 10
+    assert pd.isna(row['width_yd']) and pd.isna(row['robust_aim_side_yd'])
+    assert (row['side_shots'], row['carry_shots']) == (0, 2)
+
+
 def test_one_row_per_club_sorted_longest_first():
     df = pd.DataFrame({
         "club": ["7 Iron"] * 3 + ["Driver"] * 3,

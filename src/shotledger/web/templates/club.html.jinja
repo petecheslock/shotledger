@@ -2,29 +2,31 @@
 {% block title %}{{ club }} — ShotLedger{% endblock %}
 {% block content %}
 <h1 style="font-size:1.4rem">{{ club }}</h1>
+<p class="muted">Practice dates in scope: {{ date_range }}</p>
 <div class="cards">
   <div class="card"><div class="num">{{ stat.shots }}</div><div class="lbl">Shots</div></div>
   <div class="card"><div class="num">{{ stat.avg }}</div><div class="lbl">Avg carry (yd)</div></div>
   <div class="card"><div class="num">{{ stat.middle_60 }}</div><div class="lbl">{{ middle_60_label }}</div></div>
   <div class="card"><div class="num">{{ stat.longest }} / {{ stat.shortest }}</div><div class="lbl">Longest / shortest</div></div>
-  <div class="card"><div class="num">{{ stat.avg_side }}</div><div class="lbl">Avg side (yd)</div></div>
+  <div class="card"><div class="num">{{ stat.avg_side }}</div><div class="lbl">Trimmed mean side (Middle 60, yd)</div></div>
   <div class="card"><div class="num">{{ stat.side_stdev }}</div><div class="lbl">Side σ</div></div>
 </div>
-<p class="muted">{{ middle_60_explanation }} Side σ is the standard deviation of shot direction; the 68% dispersion band is approximately middle ± 1σ.</p>
+<p class="muted">{{ middle_60_explanation }} Side σ is the sample standard deviation of measured side distances. A dash means the statistic is unavailable.</p>
 <div class="panel">
-  <h2>Session history</h2>
+  <h2>History by practice date</h2>
   <table>
-    <tr><th class="left">Session</th><th>Shots</th><th>Avg carry</th><th>Avg side</th><th>Side σ</th></tr>
+    <tr><th class="left">Practice date</th><th>Shots</th><th>Measured carry / side</th><th>Mean carry</th><th>Mean side (all measured)</th><th>Side σ</th></tr>
     {% for row in history %}
     <tr><td class="left">{{ row.session_date }}</td><td>{{ row.shots }}</td>
+        <td>{{ row.carry_shots }} / {{ row.side_shots }}</td>
         <td>{{ row.avg_carry }}</td><td>{{ row.avg_side }}</td><td>{{ row.side_stdev }}</td></tr>
     {% endfor %}
   </table>
 </div>
 <div class="panel">
-  <h2>Average launch conditions per session</h2>
+  <h2>Mean launch conditions by practice date</h2>
   <table>
-    <tr><th class="left">Session</th><th>Club speed (mph)</th><th>Spin (rpm)</th><th>Launch °</th>
+    <tr><th class="left">Practice date</th><th>Club speed (mph)</th><th>Spin (rpm)</th><th>Launch °</th>
         <th>Dynamic loft °</th><th>Face-to-path °</th><th>Attack °</th><th>Curve (yd)</th>
         <th>Peak (yd)</th><th>Landing °</th><th>Hang (s)</th></tr>
     {% for row in params %}
@@ -36,7 +38,7 @@
   </table>
 </div>
 <div class="panel">
-  <h2>Landing spots per session</h2>
+  <h2>Landing spots by practice date</h2>
   <div class="grid">
     {% for date in scatters %}<div id="scatter-{{ loop.index }}"></div>{% endfor %}
   </div>

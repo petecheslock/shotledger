@@ -141,7 +141,7 @@ def test_landing_ellipses_are_closed_loops():
     from shotledger.figures import landing_overlay
 
     result = landing_overlay(landing_test_frame(), zones="both")
-    loops = [t for t in result["figure"]["data"] if t["name"].endswith(("68%", "95%"))]
+    loops = [t for t in result["figure"]["data"] if t.get('meta', {}).get('zone') in ('68', '95')]
     assert loops, "expected ellipse outlines"
     for t in loops:
         assert t["x"][0] == pytest.approx(t["x"][-1], abs=1e-6)
@@ -171,7 +171,7 @@ def test_landing_centres_every_shape_on_one_point():
 
     centres = []
     for t in fig["data"]:
-        if t["name"].endswith(("68%", "95%")):
+        if t["name"].endswith("σ"):
             assert t["y"][0] == pytest.approx(0, abs=0.01)  # centred on the pin
             centres.append((max(t["x"]) + min(t["x"])) / 2)  # closed loop
         elif t["name"].endswith(("centre", "pin")):
@@ -231,17 +231,17 @@ def test_landing_ships_every_club_hidden_but_the_default():
     assert groups == {"Driver", "7 Iron"}
     by_name = {t["name"]: t for t in fig["data"]}
     assert by_name["Driver"]["showlegend"] and by_name["7 Iron"]["showlegend"]
-    assert set(by_name) >= {"Driver 68%", "7 Iron 95%"}
+    assert set(by_name) >= {"Driver 1σ", "7 Iron 2σ"}
     # the other club's whole group ships hidden (shots too, not just zones)
     assert all(t.get("visible", True) == "legendonly"
                for t in fig["data"] if t["legendgroup"] == "7 Iron")
     # 95% set ships hidden in the legend, 68% visible (zones default)
     assert all(t.get("visible", True) == "legendonly"
                for t in fig["data"]
-               if t["name"].endswith("95%") and t["legendgroup"] == "Driver")
+               if t["name"].endswith("2σ") and t["legendgroup"] == "Driver")
     assert all(t.get("visible", True) is True
                for t in fig["data"]
-               if t["name"].endswith("68%") and t["legendgroup"] == "Driver")
+               if t["name"].endswith("1σ") and t["legendgroup"] == "Driver")
     x0, x1 = fig["layout"]["xaxis"]["range"]
     y0, y1 = fig["layout"]["yaxis"]["range"]
     assert x0 <= shots["carry_side_yd"].min() and x1 >= shots["carry_side_yd"].max()
@@ -328,6 +328,8 @@ def test_glossary_covers_key_terms():
     for key in ("sigma", "robust", "middle", "carry", "1σ".lower()):
         assert key in terms
     assert all(len(d.split()) > 5 for _, d in GLOSSARY)  # real definitions
+    assert 'per-axis spread' in terms and 'worst case' not in terms
+    assert '95% ellipse' not in terms and '95% circle' not in terms
 
 
 def test_aim_zone_circle_radius_uses_wider_axis():
@@ -383,14 +385,44 @@ def test_robust_mask_excludes_nothing_below_ten_shots():
     assert (~_robust_mask(ten, float(np.median(ten)))).sum() == 1
 
 
-def test_improvement_verdict_strings():
-    """The verdict thresholds are ±10% change in robust L/R sigma."""
-    from shotledger.dispersion import _verdict
+def test_observed_delta_from_zero_reports_contributing_dates_and_shots():
+    dates = ['2026-11-01'] * 2 + ['2026-11-02'] * 3
+    history = dispersion_history(club_frame(dates=dates, sides=[0, 0, -2, 2, None]))
+    row = improvement(history).iloc[0]
+    assert row['lr_change_yd'] == pytest.approx(2.83)
+    assert (row['early_dates'], row['late_dates']) == (1, 1)
+    assert (row['early_shots'], row['late_shots']) == (2, 3)
+    single = improvement(history.iloc[:1]).iloc[0]
+    assert pd.isna(single['lr_change_yd']) and single['late_dates'] == 0
 
-    assert _verdict(10.0, 8.0) == "▼ improving"      # -20%
-    assert _verdict(10.0, 12.0) == "▲ getting wider"  # +20%
-    assert _verdict(10.0, 9.5) == "→ steady"          # -5%
-    assert _verdict(10.0, 9.0) == "▼ improving"       # -10%, inclusive
-    assert _verdict(10.0, 11.0) == "▲ getting wider"  # +10%, inclusive
-    assert _verdict(0.0, 5.0) == "n/a"                # zero baseline
-    assert _verdict(None, 5.0) == "n/a"
+
+def test_sparse_dispersion_keeps_valid_axes_and_leaves_spread_undefined():
+    shots = club_frame(sides=[np.inf, 0, None], carries=[100, None, 120])
+    row = dispersion_stats(shots).iloc[0]
+    assert row['avg_carry_yd'] == 110 and row['middle_side'] == 0
+    assert row['shots'] == 3 and (row['side_shots'], row['carry_shots']) == (1, 2)
+    assert pd.isna(row['lr_sigma']) and pd.isna(row['window_lo'])
+    zone = aim_zone(shots).iloc[0]
+    assert zone['semi_y_68'] == pytest.approx(14.14)
+    assert pd.isna(zone['semi_x_68']) and pd.isna(zone['radius_95'])
+
+
+def test_rolling_spread_uses_only_complete_pairs():
+    shots = club_frame(sides=[0, 1, -1, np.inf, 0, 2, None],
+                       carries=[100, 110, 105, 999, 102, 103, 888])
+    paired = shots.iloc[[0, 1, 2, 4, 5]]
+    assert rolling(shots)['spread_yd'].dropna().tolist() == rolling(paired)['spread_yd'].dropna().tolist()
+
+
+def test_old_object_columns_accept_missing_markers_and_numeric_strings():
+    shots = club_frame(sides=[0, pd.NA, '2', 'missing'], carries=['100', None, 120, 140])
+    assert dispersion_stats(shots).iloc[0]['middle_side'] == 1
+    assert aim_zone(shots).iloc[0]['avg_carry_yd'] == 120
+    assert len(rolling(shots)) == 4
+
+
+def test_missing_summary_delta_is_null_next_to_an_observed_delta():
+    shots = pd.concat([club_frame(club='PW', sides=[1]),
+                       club_frame(sides=[1, 2, 3, 4], dates=['a', 'a', 'b', 'b'])])
+    rows = improvement(dispersion_history(shots)).to_dict('records')
+    assert rows[0]['lr_change_yd'] == 0 and rows[1]['lr_change_yd'] is None

@@ -3,12 +3,13 @@
 import math
 
 from .clubs import sort_clubs
+from .dispersion import landing_pairs
 
 
 def _clubs_in_longest_order(shots):
     """The clubs present in `shots`, longest club first — the lane, trace,
     tab and palette order shared by every figure below."""
-    return sort_clubs(list(shots["club"].unique()))
+    return [] if shots.empty else sort_clubs(list(shots["club"].unique()))
 
 
 def _scatter(x, y, **style):
@@ -39,6 +40,7 @@ def _num(v):
 
 def distance_box(shots) -> dict:
     """Horizontal box plot of carry per club with the raw shots overlaid."""
+    shots = shots[shots['carry_yd'].map(_num).notna()]
     clubs = _clubs_in_longest_order(shots)
     traces = []
     for club in clubs:  # lanes, dots and legend entries follow one order
@@ -64,8 +66,20 @@ def distance_box(shots) -> dict:
     }
 
 
+def _empty_figure(message="No shots with both carry and side measurements."):
+    return {"data": [], "layout": {
+        "height": 240, "xaxis": {"visible": False}, "yaxis": {"visible": False},
+        "annotations": [{"text": message,
+                         "xref": "paper", "yref": "paper", "x": 0.5, "y": 0.5,
+                         "showarrow": False}]},
+        "config": {"displaylogo": False, "responsive": True}}
+
+
 def dispersion_scatter(shots) -> dict:
     """Landing scatter, one toggleable trace per club; x = side, y = carry."""
+    shots = landing_pairs(shots)
+    if shots.empty:
+        return _empty_figure()
     traces = []
     for club in _clubs_in_longest_order(shots):  # legend follows club order
         g = shots[shots["club"] == club]
@@ -102,6 +116,10 @@ def club_session_scatters(shots) -> dict:
     """
     figures = {}
     for date, g in shots.groupby("session_date"):
+        g = landing_pairs(g)
+        if g.empty:
+            figures[str(date)] = _empty_figure()
+            continue
         traces = [{
             "type": "scatter", "mode": "markers", "name": "shots",
             "x": list(map(_num, g["carry_side_yd"])), "y": list(map(_num, g["carry_yd"])),
@@ -136,7 +154,7 @@ GREEN_FRINGE_YD = 3.0
 # (USGA course-rating procedure); the corridor is fairway-width, 30 yd.
 FAIRWAY_RUN_YD, FAIRWAY_WIDTH_YD = 65.0, 30.0
 # The landing map's shared view: the green plus this much margin, so the
-# green fills the canvas instead of drowning in it (a driver's full 95%
+# green fills the canvas instead of drowning in it (a driver's full 2σ
 # ellipse shown at a scale where the green reads was ~130 yd across — the
 # green became a postage stamp). Misses beyond the window still exist — the
 # window's annotation says what fraction of the selected club's shots it
@@ -156,13 +174,13 @@ def landing_overlay(shots, zones="68") -> dict:
     pattern lands on the same green, and the shared window is sized to the
     green plus a margin (framed on the longest club, the widest pattern) so
     the green FILLS the map: switching clubs never moves a pixel, and
-    patterns stay directly comparable. A driver's 95% ellipse may spill past
+    patterns stay directly comparable. A driver's 2σ ellipse may spill past
     the window — the green is the reference, ellipses can bleed; shots
     clipped vertically are reported in a corner note.
 
     Per club (all in its legendgroup, one shared colour): the shots, an X
     on the robust centre of pattern, a flag at the pin planted there (that
-    is the aim point the tables recommend), its 68%/95% σ ellipses, and its
+    is the aim point the tables recommend), its 1σ/2σ ellipses, and its
     aim-window box — the window ships as a faint FILL trace named
     `"{club} window"` (traces toggle; layout shapes don't). The scenery —
     fairway corridor, fringe ring, putting surface, target line — is fixed.
@@ -174,14 +192,16 @@ def landing_overlay(shots, zones="68") -> dict:
     x = side (yd, − left / + right), y = relative carry, equal px/yd on
     both axes so σ shapes keep their true shape.
     """
-    import math
-
     from .dispersion import aim_window, aim_zone
 
     if zones not in ("68", "95", "both", "none"):
         raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
     show95 = zones in ("95", "both")
     show68 = zones in ("68", "both")
+    shots = landing_pairs(shots)
+    if shots.empty:
+        return {"clubs": [], "figure": _empty_figure(), "zones": zones,
+                "kind": "landing", "default": None}
     clubs = _clubs_in_longest_order(shots)
     palette = _club_palette(len(clubs))
     zone = {r["club"]: r for r in aim_zone(shots).to_dict("records")}
@@ -219,15 +239,9 @@ def landing_overlay(shots, zones="68") -> dict:
         for semi_x, semi_y, set_name, col, width, dash, vis in (
                 (z["semi_x_95"], z["semi_y_95"], "95", "#e67e22", 1.5, "dash", show95),
                 (z["semi_x_68"], z["semi_y_68"], "68", "#2980b9", 1.75, None, show68)):
-            t = [i * 2 * math.pi / 72 for i in range(73)]
-            data.append({"type": "scatter", "mode": "lines",
-                         "name": f"{club} {set_name}%", "legendgroup": club,
-                         "showlegend": True, "hoverinfo": "skip",
-                         "visible": (vis and vis_club) or "legendonly",
-                         "x": [round(cx + semi_x * math.cos(a), 2) for a in t],
-                         "y": [round(semi_y * math.sin(a), 2) for a in t],
-                         "line": {"color": col, "width": width,
-                                  **({"dash": dash} if dash else {})}})
+            if len(g) >= 2:
+                data.append(_ellipse_trace(cx, 0, semi_x, semi_y, club=club, zone=set_name,
+                                           color=col, width=width, dash=dash, visible=vis and vis_club))
         data.append({  # the pin this club throws darts at
             "type": "scatter", "mode": "markers", "name": f"{club} pin",
             "legendgroup": club, "showlegend": False,
@@ -258,10 +272,10 @@ def landing_overlay(shots, zones="68") -> dict:
 
     # ONE fixed window for every club (selecting only shows/hides traces, so
     # the map never re-scales) sized to the GREEN plus a small margin, not to
-    # every club's 95% extent: framed on the worst club's σ ellipse the green
+    # every club's 2σ extent: framed on the widest club's σ ellipse the green
     # shrank to a postage stamp. The longest club's shots dominate the y
     # spread, so the window covers them plus the whole green; shorter clubs
-    # sit inside it. A driver's 95% ellipse may spill past the edges — the
+    # sit inside it. A driver's 2σ ellipse may spill past the edges — the
     # green is the reference, the ellipses can bleed — and the window's own
     # containment % is annotated when a club's pattern spills out.
     pad = GREEN_VIEW_MARGIN_YD
@@ -369,7 +383,7 @@ def _club_palette(n):
 
 
 def _club_hue(club, clubs):
-    """(light, dark) hex pair per club: light = 95% circle, dark = 68% circle."""
+    """(light, dark) hex pair per club: light = 2σ outline, dark = 1σ."""
     import colorsys
 
     i = clubs.index(club)
@@ -379,7 +393,7 @@ def _club_hue(club, clubs):
     return light, dark
 
 
-def _ellipse_trace(cx, cy, semi_x, semi_y, *, name, color, width, dash=None, fill="",
+def _ellipse_trace(cx, cy, semi_x, semi_y, *, club, zone, color, width, dash=None, fill="none",
                    visible=True):
     """Per-axis σ ellipse as a closed line trace so legend clicks can toggle
     it (x/y follow the rotated map: x = carry, y = side). A circle at
@@ -391,8 +405,10 @@ def _ellipse_trace(cx, cy, semi_x, semi_y, *, name, color, width, dash=None, fil
     import math
 
     t = [i * 2 * math.pi / 72 for i in range(73)]
-    return {"type": "scatter", "mode": "lines", "name": name,
-            "legendgroup": name, "showlegend": True, "hoverinfo": "skip",
+    sigma = "1σ" if zone == "68" else "2σ"
+    return {"type": "scatter", "mode": "lines", "name": f"{club} {sigma}",
+            "legendgroup": club, "meta": {"zone": zone}, "showlegend": True,
+            "hovertemplate": f"{club}: {sigma} per-axis spread<extra></extra>",
             "visible": True if visible else "legendonly",
             "x": [round(cx + semi_x * math.cos(a), 2) for a in t],
             "y": [round(cy + semi_y * math.sin(a), 2) for a in t],
@@ -479,7 +495,7 @@ def _scaled_view(side_lo, side_hi, x_lo, x_hi, slack=CARRY_SLACK_YD):
     Returns (x_lo, x_hi, side_half, height_px)."""
     x_lo, x_hi = x_lo - slack, x_hi + slack
     span = x_hi - x_lo
-    half = 1.1 * (side_hi - side_lo) / 2
+    half = 1.1 * max(abs(side_lo), abs(side_hi))
     s = min(BASE_PX_PER_YARD, PLOT_WIDTH_PX / span)
     inner_h = max(span, MIN_FIG_HEIGHT, 2 * half * s, FAIRWAY_FIG_HEIGHT)
     if 2 * half <= 2 * MIN_FIG_HEIGHT / s and half < FAIRWAY_HALF:
@@ -512,22 +528,18 @@ def _club_scatter(g, color):
 
 
 def _gap_bands(zone):
-    """(band, label) for each consecutive club pair whose 95% circles don't
-    overlap; the label notes when the 68% circles do overlap. Pairs follow
-    the sorted aim zone — one order for every club listing — so adjacent
-    clubs in the bag share a potential gap band."""
+    """Gaps between 2σ carry intervals for neighbours in measured carry order."""
     bands = []
     z = zone.sort_values("avg_carry_yd", ascending=False)
     for a, b in zip(z.to_dict("records"), z.to_dict("records")[1:]):
+        if a['shots'] < 2 or b['shots'] < 2:
+            continue
         long_lo = a["avg_carry_yd"] - a["semi_y_95"]
         short_hi = b["avg_carry_yd"] + b["semi_y_95"]
         if long_lo <= short_hi:
             continue
         band = round(long_lo - short_hi, 1)
-        label = f"{short_hi:.0f}–{long_lo:.0f} yd · {band:g} yd gap (95%)"
-        lo68, hi68 = b["avg_carry_yd"] + b["semi_y_68"], a["avg_carry_yd"] - a["semi_y_68"]
-        if lo68 >= hi68:
-            label += ", 68% overlaps"
+        label = f"{short_hi:.0f}–{long_lo:.0f} yd · {band:g} yd gap (2σ carry spread)"
         bands.append((short_hi, long_lo, label))
     return bands
 
@@ -536,11 +548,11 @@ def fairway_dispersion(shots, zones="68") -> dict:
     """Trackman-style dispersion on a 25 yd sample fairway: ONE map that
     overlays every club, where each club is a toggle instead of a tab.
 
-    One trace per club for the shots (named by club) plus its 68% and 95%
-    zone traces (`"<club> 68%"` / `"<club> 95%"`), every trace grouped under
+    One trace per club for the shots (named by club) plus its 1σ and 2σ
+    zone traces (`"<club> 1σ"` / `"<club> 2σ"`), every trace grouped under
     its club — so legend clicks and the panel's club buttons can switch a
     club whole-group on/off. The axes never move when a club is hidden: the
-    view always frames every club's shots and 95% zones.
+    view always frames every club's shots and 2σ zones.
 
     `zones` is the default set of circles to draw ("68", "95", "both" or
     "none"); the other set ships hidden in the legend, one click away.
@@ -557,6 +569,9 @@ def fairway_dispersion(shots, zones="68") -> dict:
         raise ValueError(f"Unknown zones {zones!r} (use 68|95|both|none)")
     show95 = zones in ("95", "both")
     show68 = zones in ("68", "both")
+    shots = landing_pairs(shots)
+    if shots.empty:
+        return {"clubs": [], "figure": _empty_figure(), "zones": zones}
     clubs = _clubs_in_longest_order(shots)
     palette = _club_palette(len(clubs))
     zone = aim_zone(shots)
@@ -570,26 +585,22 @@ def fairway_dispersion(shots, zones="68") -> dict:
         data.append(shots_trace)
     circles = []
     gap_annotations = []
-    for row in zone.to_dict("records"):
+    rows = zone[zone['shots'] >= 2].to_dict("records")
+    for row in rows:
         light, dark = _club_hue(row["club"], clubs)
         circles.append(_ellipse_trace(row["avg_carry_yd"], row["aim_side_yd"],
                                       row["semi_y_95"], row["semi_x_95"],
-                                      name=f"{row['club']} 95%", color=light,
+                                      club=row['club'], zone="95", color=light,
                                       width=2, visible=show95))
         circles.append(_ellipse_trace(row["avg_carry_yd"], row["aim_side_yd"],
                                       row["semi_y_68"], row["semi_x_68"],
-                                      name=f"{row['club']} 68%", color=dark,
-                                      width=1.5, fill="fill", visible=show68))
-    rows = zone.to_dict("records")
+                                      club=row['club'], zone="68", color=dark,
+                                      width=1.5, fill="toself", visible=show68))
     x_left, x_right, side_half, height = _scaled_view(
-        min(float(shots["carry_side_yd"].min()),
-            min(r["aim_side_yd"] - r["semi_x_95"] for r in rows)),
-        max(float(shots["carry_side_yd"].max()),
-            max(r["aim_side_yd"] + r["semi_x_95"] for r in rows)),
-        min(float(shots["carry_yd"].min()),
-            min(r["avg_carry_yd"] - r["semi_y_95"] for r in rows)),
-        max(float(shots["carry_yd"].max()),
-            max(r["avg_carry_yd"] + r["semi_y_95"] for r in rows)))
+        min([float(shots["carry_side_yd"].min())] + [r["aim_side_yd"] - r["semi_x_95"] for r in rows]),
+        max([float(shots["carry_side_yd"].max())] + [r["aim_side_yd"] + r["semi_x_95"] for r in rows]),
+        min([float(shots["carry_yd"].min())] + [r["avg_carry_yd"] - r["semi_y_95"] for r in rows]),
+        max([float(shots["carry_yd"].max())] + [r["avg_carry_yd"] + r["semi_y_95"] for r in rows]))
     shapes = _fairway_layout_shapes(x_left, x_right)
     for lo, hi, label in _gap_bands(zone):
         shapes.append({"type": "rect", "y0": -1, "y1": 1, "yref": "paper",
@@ -615,16 +626,19 @@ def fairway_dispersion(shots, zones="68") -> dict:
 def rolling_spread(rolling_df) -> dict:
     """One line per club: rolling spread as % of carry — the 'am I improving' chart."""
     traces = []
-    for club in sort_clubs(rolling_df["club"].unique()):  # legend follows club order
+    for club in _clubs_in_longest_order(rolling_df):
         g = rolling_df[rolling_df["club"] == club]
-        g = g.dropna(subset=["spread_pct"]).sort_values(["session_date", "shot_time"])
-        if g.empty:
+        g = g.sort_values([col for col in ("session_date", "shot_time") if col in g], kind="stable")
+        ys = list(map(_num, g["spread_pct"]))
+        if all(y is None for y in ys):
             continue
         traces.append({
             "type": "scatter", "mode": "lines", "name": club,
-            "x": list(range(len(g))), "y": list(map(_num, g["spread_pct"])),
+            "x": list(range(len(g))), "y": ys,
             "hovertemplate": f"%{{y:.2f}}% of carry<extra>{club}</extra>",
         })
+    if not traces:
+        return _empty_figure("No rolling spread estimate for these shots.")
     layout = {"height": 380, "margin": {"l": 55, "r": 20, "t": 40, "b": 50},
               "xaxis": {"title": "Shots (chronological)"},
               "yaxis": {"title": "Rolling spread (% of carry)"},

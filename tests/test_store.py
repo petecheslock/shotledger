@@ -37,6 +37,14 @@ def test_append_and_load_roundtrip(store):
     assert df["carry_yd"].sum() == 450.0
 
 
+def test_open_current_database_during_an_existing_read_transaction(store, monkeypatch):
+    monkeypatch.setattr(Store, '_conn', lambda self: sqlite3.connect(self.db_path, timeout=.05))
+    with sqlite3.connect(store.db_path) as reader:
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM reports').fetchall()
+        assert Store(store.db_path).load_shots().empty
+
+
 def test_reappend_same_report_is_idempotent(store):
     rows = [shot("a"), shot("b")]
     store.append_shots(rows)
@@ -269,6 +277,56 @@ def test_unhide_unknown_shot_raises(store, sample_report, raw_dir):
         store.unhide_shots(rid, ["not-a-shot"], raw_dir.parent)
 
 
+def test_unhide_failure_keeps_tombstone_and_can_retry(store, sample_report, raw_dir):
+    rid = sample_report['Id']
+    rows = fixture_rows(sample_report)
+    sid = rows[0]['shot_id']
+    seed(store, rows, rid)
+    store.hide_shots(rid, [sid])
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute("CREATE TRIGGER reject BEFORE INSERT ON shots BEGIN "
+                     "SELECT RAISE(ABORT, 'test failure'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.unhide_shots(rid, [sid], raw_dir.parent)
+    assert list(store.hidden_shots(rid)['shot_id']) == [sid]
+    assert store.report_metadata()[rid]['shot_count'] == len(rows) - 1
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute('DROP TRIGGER reject')
+    assert store.unhide_shots(rid, [sid], raw_dir.parent) == 1
+
+
+def test_no_payload_id_uses_archive_key_even_after_unhide(store, sample_report, raw_dir):
+    rid = sample_report['Id']
+    payload = dict(sample_report)
+    del payload['Id']
+    (raw_dir / f'{rid}.json').write_text(json.dumps(payload))
+    # Older imports wrote a blank report_id on all of these shots.
+    store.append_shots(fixture_rows(payload))
+    sid = payload['StrokeGroups'][0]['Strokes'][0]['Id']
+    assert store.rebuild_from_raw(raw_dir) == 40
+    store.hide_shots(rid, [sid])
+    store.unhide_shots(rid, [sid], raw_dir.parent)
+    assert set(store.load_shots()['report_id']) == {rid}
+
+
+def test_rebuild_migrates_only_unambiguous_blank_key_tombstones(store, sample_report, raw_dir):
+    rid = sample_report['Id']
+    payload = dict(sample_report)
+    del payload['Id']
+    (raw_dir / f'{rid}.json').write_text(json.dumps(payload))
+    strokes = payload['StrokeGroups'][0]['Strokes']
+    shared, local = [s['Id'] for s in strokes[:2]]
+    other = dict(payload, StrokeGroups=[dict(payload['StrokeGroups'][0], Strokes=strokes[:1])])
+    (raw_dir / 'other.json').write_text(json.dumps(other))
+    store.hide_shots('', [shared, local])
+    for _ in range(2):
+        store.rebuild_from_raw(raw_dir)
+        assert list(store.hidden_shots(rid)['shot_id']) == [local]
+        assert store.shot_row(rid, local) is None
+        assert list(store.hidden_shots('')['shot_id']) == [shared]
+        assert store.hidden_shots('other').empty
+
+
 def test_unhide_without_raw_json_raises(store, sample_report):
     rid = sample_report["Id"]
     seed(store, fixture_rows(sample_report), rid)
@@ -338,3 +396,18 @@ def test_legacy_since_overrides_all_and_unknown_alias_is_rejected(store):
         store.load_shots(scope="latest", since="2026-02-01")
     with pytest.raises(ValueError, match="Unknown scope"):
         store.load_shots(scope="all-time")
+
+
+def test_unusable_archive_cannot_erase_last_valid_snapshot(tmp_path, sample_report):
+    import json
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    path = raw / f"{sample_report['Id']}.json"
+    path.write_text(json.dumps(sample_report))
+    store = Store(tmp_path / "shotledger.db")
+    assert store.rebuild_from_raw(raw) == 40
+    path.write_text(json.dumps({"Id": sample_report['Id'], "StrokeGroups": [{"Club": "PW"}]}))
+    with pytest.raises(ValueError, match="snapshot"):
+        store.rebuild_from_raw(raw)
+    assert store.visible_shot_count(sample_report["Id"]) == 40
