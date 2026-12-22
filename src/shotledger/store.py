@@ -319,26 +319,59 @@ class Store:
     def load_shots(self, scope: str = "all", since: str | None = None,
                    date_from: str | None = None, date_to: str | None = None,
                    club: str | None = None) -> pd.DataFrame:
-        """Load shots filtered by scope and/or an explicit date range.
+        """Load shots filtered by scope and inclusive date bounds.
 
-        `date_from`/`date_to` (inclusive) take precedence over `scope`;
-        `since` stays as the legacy lower-bound parameter.
+        Explicit ``date_from``/``date_to`` values select a bounded range rather
+        than a session scope. Combining them with ``scope=latest`` is rejected so
+        the two meanings cannot be confused. The legacy ``since`` argument is also
+        a lower bound: it selects a bounded range and must agree with an explicit
+        ``date_from`` when both are supplied. Relative windows such as ``30d`` are
+        accepted only for ``since``; explicit ``from`` and ``to`` values must be ISO
+        dates.
         """
+        if scope == "latest" and (date_from or date_to or since):
+            raise ValueError(
+                "scope=latest cannot be combined with date bounds; "
+                "use scope=all with from/to/since")
+
+        lower = date_from or since
+        if date_from and since:
+            parsed_from = _valid_date(date_from, "from")
+            parsed_since = _parse_since(since, arg_name="since")
+            if parsed_from != parsed_since:
+                raise ValueError(
+                    "since and from must match when both are supplied; "
+                    "use from/to for an explicit range")
+            lower = parsed_from
+        elif since:
+            lower = _parse_since(since, arg_name="since")
+        elif date_from:
+            lower = _valid_date(date_from, "from")
+
+        upper = _valid_date(date_to, "to") if date_to else None
+        if lower and upper and lower > upper:
+            raise ValueError("date range is reversed: lower bound must be on or before upper bound")
+
+        if scope not in ("all", "latest", "since", None):
+            raise ValueError(f"Unknown scope {scope!r} (use all|latest|since)")
+
         clauses, params = [], []
-        if date_from:
+        if lower:
             clauses.append("session_date >= ?")
-            params.append(_valid_date(date_from, "from"))
-        if date_to:
+            params.append(lower)
+        if upper:
             clauses.append("session_date <= ?")
-            params.append(_valid_date(date_to, "to"))
-        if not (date_from or date_to):
+            params.append(upper)
+        if not lower and not upper:
             if scope == "latest":
                 clauses.append("session_date = (SELECT MAX(session_date) FROM shots)")
             elif scope == "since":
+                # Preserve the internal legacy scope for direct store callers,
+                # but fail clearly when its required lower bound is missing.
+                if not since:
+                    raise ValueError("scope=since requires a since date or window")
                 clauses.append("session_date >= ?")
-                params.append(_parse_since(since))
-            elif scope not in ("all", "all-time", None):
-                raise ValueError(f"Unknown scope {scope!r} (use all|latest|since)")
+                params.append(_parse_since(since, arg_name="since"))
         if club:
             clauses.append("club = ?")
             params.append(club)
@@ -355,23 +388,31 @@ _SINCE_RE = re.compile(r"^(\d+)\s*(d|w|m|y)$", re.I)
 
 def _valid_date(value: str, name: str) -> str:
     """Validate an ISO date coming from a query parameter (never interpolated raw)."""
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {name!r} date {value!r}: use YYYY-MM-DD")
     try:
         return date.fromisoformat(value.strip()).isoformat()
-    except ValueError:
+    except (TypeError, ValueError):
         raise ValueError(f"Invalid {name!r} date {value!r}: use YYYY-MM-DD")
 
 
-def _parse_since(since: str | None) -> str:
-    """Accept 'YYYY-MM-DD' or a relative window like '90d', '6m', '2y'."""
+def _parse_since(since: str | None, arg_name: str = "since") -> str:
+    """Accept an ISO date or a relative window such as ``90d``, ``6m``, ``2y``."""
     if not since:
-        raise ValueError("--since requires a date (YYYY-MM-DD) or window like 90d/6m/2y")
+        raise ValueError(
+            f"{arg_name} requires a date (YYYY-MM-DD) or window like 90d/6m/2y")
+    if not isinstance(since, str):
+        raise ValueError(f"Invalid {arg_name} {since!r}: use YYYY-MM-DD or e.g. 90d")
     since = since.strip()
     match = _SINCE_RE.match(since)
     if match:
         n, unit = int(match.group(1)), match.group(2).lower()
         days = {"d": 1, "w": 7, "m": 30, "y": 365}[unit] * n
-        return (date.today() - timedelta(days=days)).isoformat()
+        # Resolve relative windows in UTC so results do not depend on the host's
+        # local timezone or the time of day.
+        return (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat()
     try:
         return date.fromisoformat(since).isoformat()
     except ValueError:
-        raise ValueError(f"Invalid --since {since!r}: use YYYY-MM-DD or e.g. 90d")
+        raise ValueError(
+            f"Invalid {arg_name} {since!r}: use YYYY-MM-DD or e.g. 90d")

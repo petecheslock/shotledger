@@ -332,9 +332,13 @@ def test_api_from_to_filter(client):
 def test_api_from_to_on_derived_endpoints(client):
     scraped(client)
     d1 = max(s["session_date"] for s in client.get("/api/shots").json())
-    wide = client.get("/api/stats").json()
-    tight = client.get(f"/api/stats?from={d1}").json()
-    assert len(tight) <= len(wide) and tight    # still has the in-range clubs
+    for endpoint in ("/api/stats", "/api/dispersion", "/api/dispersion/history",
+                     "/api/dispersion/aim", "/api/dispersion/window", "/api/history"):
+        wide = client.get(endpoint).json()
+        tight_response = client.get(f"{endpoint}?from={d1}&to={d1}")
+        assert tight_response.status_code == 200, endpoint
+        tight = tight_response.json()
+        assert len(tight) <= len(wide) and tight, endpoint
 
 
 def test_api_bad_range_dates_400(client):
@@ -342,6 +346,51 @@ def test_api_bad_range_dates_400(client):
     resp = client.get("/api/shots?from=yesterday")
     assert resp.status_code == 400 and "Invalid" in resp.json()["detail"]
     assert client.get("/api/shots?to=13/13/2026").status_code == 400
+
+
+def test_api_reversed_range_and_conflicting_lower_bounds_400(client):
+    scraped(client)
+    reversed_range = client.get("/api/shots?from=2026-12-31&to=2026-01-01")
+    assert reversed_range.status_code == 400
+    assert "reversed" in reversed_range.json()["detail"]
+
+    conflict = client.get("/api/shots?since=2026-02-01&from=2026-01-01")
+    assert conflict.status_code == 400
+    assert "must match" in conflict.json()["detail"]
+
+
+def test_api_legacy_since_and_explicit_range_interoperate(client):
+    scraped(client)
+    shots = client.get("/api/shots").json()
+    session_date = max(s["session_date"] for s in shots)
+    legacy = client.get(f"/api/shots?scope=all&since={session_date}")
+    explicit = client.get(f"/api/shots?scope=all&from={session_date}")
+    assert legacy.status_code == explicit.status_code == 200
+    assert legacy.json() == explicit.json()
+
+    matching = client.get(
+        f"/api/shots?since={session_date}&from={session_date}&to={session_date}")
+    assert matching.status_code == 200 and matching.json() == explicit.json()
+
+    assert client.get(f"/api/shots?scope=latest&from={session_date}").status_code == 400
+    assert client.get(f"/api/shots?scope=latest&since={session_date}").status_code == 400
+
+
+def test_api_rejects_hidden_all_time_alias(client):
+    assert client.get("/api/shots?scope=all-time").status_code == 400
+    assert client.get("/api/stats?scope=all-time").status_code == 400
+
+
+def test_filter_parameters_are_documented_in_openapi(client):
+    docs_response = client.get("/api/openapi.json")
+    assert docs_response.status_code == 200
+    schema = docs_response.json()
+    for path in ("/api/shots", "/api/stats", "/api/dispersion", "/api/history"):
+        parameters = schema["paths"][path]["get"]["parameters"]
+        by_name = {parameter["name"]: parameter for parameter in parameters}
+        assert {"scope", "since", "from", "to", "club"} <= set(by_name)
+        assert by_name["from"]["description"]
+        assert by_name["to"]["description"]
 
 
 # ---------------------------------------------------------------------------

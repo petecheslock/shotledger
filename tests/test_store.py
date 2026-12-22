@@ -58,8 +58,8 @@ def test_scope_since_filters_by_date(store):
 
 
 def test_scope_since_accepts_relative_window(store):
-    from datetime import date, timedelta
-    today = date.today()
+    from datetime import datetime, timedelta, timezone
+    today = datetime.now(timezone.utc).date()
     recent = (today - timedelta(days=3)).isoformat()
     old = (today - timedelta(days=400)).isoformat()
     store.append_shots([shot("a", date=old), shot("b", date=recent)])
@@ -70,6 +70,8 @@ def test_scope_since_accepts_relative_window(store):
 def test_invalid_since_raises(store):
     with pytest.raises(ValueError):
         store.load_shots(scope="since", since="last week")
+    with pytest.raises(ValueError, match="requires a since"):
+        store.load_shots(scope="since")
 
 
 def test_rebuild_from_raw_dir(tmp_path):
@@ -288,13 +290,15 @@ def test_date_from_and_to_are_inclusive(store):
     assert set(store.load_shots(date_to="2026-03-05")["shot_id"]) == {"a", "b"}
 
 
-def test_date_range_beats_scope_and_stacks_with_club(store):
+def test_date_range_stacks_with_club_but_rejects_latest_scope(store):
     store.append_shots([shot("a", date="2026-01-05"), shot("b", date="2026-06-05"),
                         shot("c", date="2026-07-05", club="PW")])
-    # latest alone would return only July; the range narrows it further
-    assert set(store.load_shots(scope="latest", date_from="2026-06-01",
+    assert set(store.load_shots(date_from="2026-06-01",
                                 date_to="2026-06-30")["shot_id"]) == {"b"}
     assert set(store.load_shots(date_from="2026-06-01", club="PW")["shot_id"]) == {"c"}
+    with pytest.raises(ValueError, match="latest"):
+        store.load_shots(scope="latest", date_from="2026-06-01",
+                         date_to="2026-06-30")
 
 
 def test_empty_string_bounds_are_ignored(store):
@@ -306,3 +310,31 @@ def test_invalid_range_dates_raise(store):
     for kwargs in ({"date_from": "05-01-2026"}, {"date_to": "soon"}):
         with pytest.raises(ValueError, match="Invalid"):
             store.load_shots(**kwargs)
+
+
+def test_reversed_range_raises(store):
+    with pytest.raises(ValueError, match="reversed"):
+        store.load_shots(date_from="2026-12-01", date_to="2026-01-01")
+    with pytest.raises(ValueError, match="Invalid"):
+        store.load_shots(date_from=20260101)
+
+
+def test_legacy_since_and_explicit_from_must_agree(store):
+    store.append_shots([shot("a", date="2026-01-01"), shot("b", date="2026-06-01")])
+    matching = store.load_shots(scope="all", since="2026-01-01",
+                                date_from="2026-01-01")
+    assert set(matching["shot_id"]) == {"a", "b"}
+
+    with pytest.raises(ValueError, match="must match"):
+        store.load_shots(since="2026-02-01", date_from="2026-01-01")
+
+
+def test_legacy_since_overrides_all_and_unknown_alias_is_rejected(store):
+    store.append_shots([shot("a", date="2026-01-01"), shot("b", date="2026-06-01")])
+    recent = store.load_shots(scope="all", since="2026-02-01")
+    assert list(recent["shot_id"]) == ["b"]
+
+    with pytest.raises(ValueError, match="latest"):
+        store.load_shots(scope="latest", since="2026-02-01")
+    with pytest.raises(ValueError, match="Unknown scope"):
+        store.load_shots(scope="all-time")

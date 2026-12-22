@@ -2,9 +2,10 @@
 
 import json as _json
 from pathlib import Path
+from typing import Annotated
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -39,7 +40,8 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         def ingest_fn(url, **kwargs):
             return ingest(url, data_dir=data_dir, **kwargs)
 
-    app = FastAPI(title="ShotLedger", docs_url="/api/docs")
+    app = FastAPI(title="ShotLedger", docs_url="/api/docs",
+                  openapi_url="/api/openapi.json")
     app.state.data_dir = data_dir
 
     @app.get("/api/version")
@@ -54,20 +56,47 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     def store() -> Store:
         return Store(data_dir / "shotledger.db")
 
-    def load_shots(request: Request) -> pd.DataFrame:
-        scope = request.query_params.get("scope", "all")
-        since = request.query_params.get("since") or None
-        date_from = request.query_params.get("from") or None
-        date_to = request.query_params.get("to") or None
-        club = request.query_params.get("club") or None
+    def load_shots_data(scope="all", since=None, date_from=None, date_to=None,
+                        club=None) -> pd.DataFrame:
         if scope not in SCOPES:
             raise HTTPException(400, f"scope must be one of {SCOPES}")
         try:
             return store().load_shots(
-                scope="since" if since else scope, since=since,
-                date_from=date_from, date_to=date_to, club=club)
+                scope=scope, since=since, date_from=date_from,
+                date_to=date_to, club=club)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+
+    def load_shots(request: Request) -> pd.DataFrame:
+        """Direct-callable filter used by both JSON APIs and page routes.
+
+        ``load_shots_data`` converts store validation errors to HTTP 400 responses
+        for both kinds of caller.
+        """
+        params = request.query_params
+        return load_shots_data(
+            scope=params.get("scope", "all"), since=params.get("since") or None,
+            date_from=params.get("from") or None, date_to=params.get("to") or None,
+            club=params.get("club") or None)
+
+    def documented_filters(
+        scope: str = Query(default="all", description="Session scope: all or latest"),
+        since: str | None = Query(
+            default=None,
+            description="Legacy inclusive lower date bound; accepts YYYY-MM-DD or 90d/6m/2y"),
+        date_from: str | None = Query(
+            default=None, alias="from", description="Inclusive start date (YYYY-MM-DD)"),
+        date_to: str | None = Query(
+            default=None, alias="to", description="Inclusive end date (YYYY-MM-DD)"),
+        club: str | None = Query(default=None, description="Exact club name"),
+    ):
+        """FastAPI dependency documenting the shared shot-filter parameters."""
+        return scope, since, date_from, date_to, club
+
+    ShotFilters = Annotated[
+        tuple[str, str | None, str | None, str | None, str | None],
+        Depends(documented_filters),
+    ]
 
     # ------------------------------------------------------------------
     # JSON API
@@ -78,37 +107,37 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/api/shots")
-    def api_shots(request: Request):
-        return _records(load_shots(request))
+    def api_shots(filters: ShotFilters):
+        return _records(load_shots_data(*filters))
 
     @app.get("/api/stats")
-    def api_stats(request: Request):
-        return _records(club_stats(load_shots(request)))
+    def api_stats(filters: ShotFilters):
+        return _records(club_stats(load_shots_data(*filters)))
 
     @app.get("/api/dispersion")
-    def api_dispersion(request: Request):
+    def api_dispersion(filters: ShotFilters):
         from .dispersion import dispersion_stats
-        return _records(dispersion_stats(load_shots(request)))
+        return _records(dispersion_stats(load_shots_data(*filters)))
 
     @app.get("/api/dispersion/history")
-    def api_dispersion_history(request: Request):
+    def api_dispersion_history(filters: ShotFilters):
         from .dispersion import dispersion_history
-        return _records(dispersion_history(load_shots(request)))
+        return _records(dispersion_history(load_shots_data(*filters)))
 
     @app.get("/api/dispersion/aim")
-    def api_dispersion_aim(request: Request):
+    def api_dispersion_aim(filters: ShotFilters):
         from .dispersion import aim_zone
-        return _records(aim_zone(load_shots(request)))
+        return _records(aim_zone(load_shots_data(*filters)))
 
     @app.get("/api/dispersion/window")
-    def api_dispersion_window(request: Request):
+    def api_dispersion_window(filters: ShotFilters):
         """The yard box each club actually covers, from the real shot extremes."""
         from .dispersion import aim_window
-        return _records(aim_window(load_shots(request)))
+        return _records(aim_window(load_shots_data(*filters)))
 
     @app.get("/api/history")
-    def api_history(request: Request):
-        return _records(club_history(load_shots(request)))
+    def api_history(filters: ShotFilters):
+        return _records(club_history(load_shots_data(*filters)))
 
     @app.get("/api/reports")
     def api_reports():

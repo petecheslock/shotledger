@@ -14,20 +14,24 @@ from ..clubs import sort_clubs
 from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, TEXT_COLUMNS,
                        format_metric, resolve_columns)
 from ..mirror import mirrored_report_ids
-from ..stats import club_history, club_stats
+from ..stats import (MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL, club_history,
+                     club_stats)
 from ..urlutil import parse_share_url
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 # {{ value | metric("carry_yd") }} in templates: the sidebar's rounding rules
 # (whole yards/mph/rpm, smash to 2 dp, impact in mm) applied server-side too.
 templates.env.filters["metric"] = format_metric
+templates.env.globals["middle_60_label"] = MIDDLE_60_LABEL
+templates.env.globals["middle_60_explanation"] = MIDDLE_60_EXPLANATION
 
 
 def _date_params(request: Request):
     """Scope + date-range context for the page toolbars."""
     scope, since, date_from, date_to, _club = _scope_params(request)
     return {"scope": scope, "since": since or "",
-            "date_from": date_from or "", "date_to": date_to or ""}
+            "date_from": date_from or "", "date_to": date_to or "",
+            "club_filter": _club or ""}
 
 
 def _cols_param(request: Request):
@@ -108,7 +112,6 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "stats": stats.to_dict(orient="records"),
             "distance_fig": figures.distance_box(shots) if not shots.empty else None,
             "fairway": _fairway(request, shots) if not shots.empty else None,
-            "club_filter": _scope_params(request)[4] or "",
             **_date_params(request),
             "active": "overview",
         })
@@ -162,7 +165,6 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "selected": columns,
             "default_columns": DEFAULT_COLUMNS,
             "clubs": clubs,
-            "club_filter": _scope_params(request)[4] or "",
             **_date_params(request),
             "active": "shots",
         })

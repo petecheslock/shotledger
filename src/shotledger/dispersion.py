@@ -14,6 +14,10 @@ import pandas as pd
 from .clubs import sort_values
 
 GLOSSARY = [
+    ("Typical carry (Middle 60)",
+     "Central carry distance: the mean after removing the shortest and longest "
+     "20% of shots. With fewer than five shots, trimming is a no-op and this is "
+     "the plain mean. It is a distance estimate, not a 68% dispersion band."),
     ("σ (sigma / standard deviation)",
      "The typical distance of your shots from their average, in yards. About 2 out "
      "of 3 shots land within ±1σ, and roughly 19 out of 20 within ±2σ. Smaller = tighter."),
@@ -31,9 +35,12 @@ GLOSSARY = [
      "Carry-distance spread along the target line — how much your strikes vary in "
      "length, in yards."),
     ("Raw vs robust",
-     "Raw includes every shot. Robust excludes your worst few misses (10%, minimum "
-     "sample kept) so a shank or whiff doesn't exaggerate the number. Big gap between "
-     "raw and robust = occasional catastrophe, not general looseness."),
+     "Raw includes every shot. Robust excludes your worst few misses by distance "
+     "from the pattern centre (up to 10% total, with a minimum sample kept), then "
+     "recalculates spread. This differs from Typical carry (Middle 60), which trims "
+     "20% from each tail of sorted carry distances to estimate central distance. "
+     "A big gap between raw and robust suggests occasional catastrophe rather than "
+     "general looseness."),
     ("% of carry",
      "Dispersion divided by average carry distance. Lets a wedge and a 7-iron be "
      "compared fairly, and shows whether the game is truly tightening up."),

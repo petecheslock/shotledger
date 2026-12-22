@@ -9,16 +9,20 @@
       <option value="{{ c }}" {{ 'selected' if c == club_filter }}>{{ c }}</option>
       {% endfor %}
     </select>
+    {% if date_from or date_to or since %}
+    <input type="hidden" name="scope" value="all">
+    {% else %}
     <select name="scope">
       <option value="all" {{ 'selected' if scope == 'all' }}>All sessions</option>
       <option value="latest" {{ 'selected' if scope == 'latest' }}>Latest session</option>
     </select>
+    {% endif %}
     {% include "range_fields.html.jinja" %}
     <input type="hidden" name="cols" value="{{ columns | join(',') }}">
-    <button type="submit">Filter</button>
+    <button type="submit" onclick="const dates = [...this.form.querySelectorAll('input[type=date]')]; if (dates.some(input => input.value)) this.form.querySelectorAll('input[name=scope]').forEach(input => input.value = 'all')">Filter</button>
   </form>
   <a href="#" onclick="togglePicker(); return false;">Columns</a>
-  <a href="/shots.csv?{% if club_filter %}club={{ club_filter | urlencode }}&{% endif %}scope={{ scope }}{% if date_from %}&from={{ date_from }}{% endif %}{% if date_to %}&to={{ date_to }}{% endif %}">Download CSV</a>
+  <a href="/shots.csv?{% if club_filter %}club={{ club_filter | urlencode }}&{% endif %}scope={{ 'all' if date_from or date_to or since else scope }}{% if date_from %}&from={{ date_from }}{% elif since %}&since={{ since | urlencode }}{% endif %}{% if date_to %}&to={{ date_to }}{% endif %}">Download CSV</a>
 </div>
 
 <div class="panel" id="columns-toggle" style="display:none">

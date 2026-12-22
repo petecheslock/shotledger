@@ -3,10 +3,13 @@
 {% block content %}
 <div class="toolbar">
   <b>Scope:</b>
-  {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
-  <a href="/?scope=all{{ rng }}" class="{{ 'active' if scope == 'all' }}">All sessions</a>
-  <a href="/?scope=latest{{ rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>
-  {% set page = "/" %}{% set keep = {"scope": scope} %}
+  {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% elif since %}{% set rng = rng + "&since=" + since %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
+  {% set has_range = date_from or date_to or since or "" %}
+  {% set club_rng = "" %}{% if club_filter %}{% set club_rng = "&club=" + (club_filter | urlencode) %}{% endif %}
+  {# Keep the club filter when switching between all sessions and latest. #}
+  <a href="/?scope=all{{ rng }}{{ club_rng }}" class="active">All sessions</a>
+  {% if not has_range %}<a href="/?scope=latest{{ club_rng }}" class="{{ 'active' if scope == 'latest' }}">Latest session</a>{% endif %}
+  {% set page = "/" %}{% set keep = {"scope": "all" if has_range else scope} %}
   {% include "_scope_toolbar.html.jinja" %}
 </div>
 <div class="cards">
@@ -23,7 +26,7 @@
   {% else %}
   <table>
     <tr><th class="left">Club</th><th>Shots</th><th>Longest</th><th>Avg</th><th>Middle</th>
-        <th>Middle 60%</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
+        <th>{{ middle_60_label }}</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
     {% for row in stats %}
     <tr>
       <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}">{{ row.club }}</a></td>
@@ -33,7 +36,7 @@
     </tr>
     {% endfor %}
   </table>
-  <p class="muted">Side: − left / + right of target (yd). Middle 60%: average of the middle three-fifths of shots.</p>
+  <p class="muted">Side: − left / + right of target (yd). {{ middle_60_explanation }}</p>
   {% endif %}
 </div>
 {% if fairway %}

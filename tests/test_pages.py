@@ -67,6 +67,20 @@ def test_club_page_unknown_club_404(loaded_client):
     assert resp.status_code == 404
 
 
+def test_middle_60_is_distinct_from_dispersion_everywhere(loaded_client):
+    explanation = "removing the shortest and longest 20%"
+    for path in ("/", "/club/7 Iron", f"/report/{REPORT_ID}"):
+        text = loaded_client.get(path).text
+        assert "Typical carry (Middle 60)" in text
+        assert explanation in text
+
+    glossary = loaded_client.get("/dispersion").text
+    assert "Typical carry (Middle 60)" in glossary
+    assert "not a 68% dispersion band" in glossary
+    assert "20% from each tail" in glossary
+    assert "minimum sample kept" in glossary
+
+
 def test_trends_page(loaded_client):
     resp = loaded_client.get("/trends")
     assert resp.status_code == 200
@@ -303,14 +317,36 @@ def test_pages_accept_range_params(loaded_client):
         assert "last 3 mo" in resp.text and "last 12 mo" in resp.text
 
 
+def test_pages_reject_reversed_ranges(loaded_client):
+    for path in ("/", "/trends", "/shots", "/dispersion", "/shots.csv"):
+        resp = loaded_client.get(f"{path}?from=2026-12-31&to=2026-01-01")
+        assert resp.status_code == 400, path
+        assert "reversed" in resp.json()["detail"]
+
+
+def test_pages_preserve_legacy_since_in_filters_and_csv(loaded_client):
+    resp = loaded_client.get("/shots?since=2026-01-01")
+    assert resp.status_code == 200
+    assert 'type="hidden" name="since" value="2026-01-01"' in resp.text
+    assert "&since=2026-01-01" in resp.text
+
+
 def test_scope_links_carry_the_range(loaded_client):
     resp = loaded_client.get("/?from=2026-05-01&to=2026-10-01")  # nothing in range
     assert resp.status_code == 200 and "No shots match this scope" in resp.text
     resp = loaded_client.get("/?from=2026-11-01&to=2026-12-31")  # fixture session in range
     assert "scope=all&from=2026-11-01&to=2026-12-31" in resp.text
-    assert "scope=latest&from=2026-11-01&to=2026-12-31" in resp.text
+    assert "scope=latest&from=2026-11-01&to=2026-12-31" not in resp.text
     resp = loaded_client.get("/dispersion?from=2026-11-01")
     assert "scope=all&from=2026-11-01" in resp.text
+
+
+def test_scope_links_preserve_club_without_combining_latest_and_range(loaded_client):
+    resp = loaded_client.get("/?club=7%20Iron")
+    assert "scope=latest&amp;club=7%20Iron" in resp.text or "scope=latest&club=7%20Iron" in resp.text
+    ranged = loaded_client.get("/?club=7%20Iron&from=2026-01-01")
+    assert "scope=all&amp;from=2026-01-01&amp;club=7%20Iron" in ranged.text or "scope=all&from=2026-01-01&club=7%20Iron" in ranged.text
+    assert "scope=latest&from=" not in ranged.text and "scope=latest&amp;from=" not in ranged.text
 
 
 def test_footer_shows_version_and_sha(loaded_client):

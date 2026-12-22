@@ -18,7 +18,7 @@
   <h2>Club stats for this session</h2>
   <table>
     <tr><th class="left">Club</th><th>Shots</th><th>Longest</th><th>Avg</th><th>Middle</th>
-        <th>Middle 60%</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
+        <th>{{ middle_60_label }}</th><th>Shortest</th><th>Avg side</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
     {% for row in stats %}
     <tr>
       <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}">{{ row.club }}</a></td>
@@ -28,6 +28,7 @@
     </tr>
     {% endfor %}
   </table>
+  <p class="muted">{{ middle_60_explanation }}</p>
 </div>
 <div class="panel"><h2>Carry distance</h2><div id="distance-fig"></div></div>
 {% set fig_id = "fairway-fig" %}{% set clubs_id = "fairway-clubs" %}{% set zones_id = "fairway-zones" %}

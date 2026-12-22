@@ -5,7 +5,7 @@ from shotledger.stats import club_stats, club_history
 
 
 def frames():
-    # sides -10..+9.98 so the trimmed middle-60% mean lands on -0.0
+    # sides -10..+9.98 so the trimmed Middle 60 mean lands on -0.0
     sides = [x * 2.22 - 10.0 for x in range(10)]
     seven = [{"club": "7 Iron", "session_date": "2026-12-01",
               "carry_yd": float(c), "carry_side_yd": float(s)}
@@ -24,19 +24,28 @@ def test_club_stats_core_numbers():
     assert row["shortest"] == pytest.approx(148.0)
     assert row["avg"] == pytest.approx(152.5)
     assert row["middle"] == pytest.approx(152.5)
-    # sides -10..+9.98 -> trimmed middle-60% mean is -0.0 (slight left bias)
+    # sides -10..+9.98 -> trimmed Middle 60 mean is -0.0 (slight left bias)
     assert row["avg_side"] == pytest.approx(-0.0, abs=1e-4)
     raw_side_stdev = pd.Series([x * 2.22 - 10 for x in range(10)]).std()
     assert row["side_stdev"] == pytest.approx(raw_side_stdev, abs=0.06)
 
 
-def test_club_stats_middle_60pct_excludes_outliers():
+def test_club_stats_typical_carry_excludes_outliers():
     stats = club_stats(frames())
     row = stats.set_index("club").loc["7 Iron"]
     # middle 60% of 148..157 = values 150..155 -> avg 152.5
     assert row["middle_60"] == pytest.approx(152.5)
     # the trimmed mean (robust bias) is -0.0 here
     assert row["avg_side"] == pytest.approx(-0.0, abs=1e-4)
+
+
+def test_middle_60_small_sample_matches_mean_and_keeps_api_field():
+    from shotledger.stats import MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL
+
+    row = club_stats(frames()).set_index("club").loc["PW"]
+    assert row["middle_60"] == pytest.approx(112.5)
+    assert MIDDLE_60_LABEL == "Typical carry (Middle 60)"
+    assert "fewer than five" in MIDDLE_60_EXPLANATION
 
 
 def test_club_stats_push_pull_split():

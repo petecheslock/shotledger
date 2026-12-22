@@ -1,5 +1,7 @@
 {# The date-range inputs + preset buttons, form-less. Include inside a <form>;
-   add your own submit button. Context: date_from, date_to. #}
+   add your own submit button. Context: date_from, date_to, since. #}
+{# Preserve the legacy lower-bound parameter when it is used on a page URL. #}
+{% if since and not date_from %}<input type="hidden" name="since" value="{{ since }}">{% endif %}
 <input type="date" name="from" value="{{ date_from }}" title="Start date (inclusive)">
 <span class="muted">→</span>
 <input type="date" name="to" value="{{ date_to }}" title="Finish date (inclusive)">

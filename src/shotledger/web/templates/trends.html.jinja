@@ -3,7 +3,7 @@
 {% block content %}
 <div class="toolbar">
   <b>Sessions stored: {{ sessions }}</b>
-  {% set page = "/trends" %}{% include "_scope_toolbar.html.jinja" %}
+  {% set page = "/trends" %}{% set keep = {"scope": "all"} %}{% include "_scope_toolbar.html.jinja" %}
   {% if sessions < 2 %}<span class="muted">— scrape a second session to see movement over time</span>{% endif %}
 </div>
 {% if carry_fig %}

@@ -5,9 +5,22 @@ import pandas as pd
 
 from .clubs import club_sort_key, sort_values
 
+# Keep the established API field name, but make the display distinguish a
+# robust distance estimate from the sigma-based 68% dispersion bands.
+MIDDLE_60_LABEL = "Typical carry (Middle 60)"
+MIDDLE_60_EXPLANATION = (
+    "Typical carry (Middle 60) is the mean after removing the shortest and "
+    "longest 20% of shots (or using all shots when there are fewer than five). "
+    "It describes central distance, not spread."
+)
+
 
 def club_stats(shots: pd.DataFrame) -> pd.DataFrame:
-    """One row per club: distance distribution and left/right dispersion."""
+    """One row per club: distance distribution and left/right dispersion.
+
+    ``middle_60`` is a trimmed central-distance estimate, not a 68% sigma band.
+    With fewer than five shots, tail trimming is a no-op and it equals the mean.
+    """
     if shots.empty:
         return pd.DataFrame(columns=[
             "club", "shots", "longest", "avg", "middle", "middle_60", "shortest",

@@ -57,6 +57,12 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 
 The app is **API-first**: the web app (and its JSON API under `/api/`) is the whole
 interface — `shotledger` itself only starts it. `GET /api/docs` documents everything.
+Shot-filter endpoints accept `scope=all|latest`, `club`, inclusive `from`/`to` ISO
+dates, and the legacy `since` lower bound (an ISO date or relative window such as
+`30d`). Explicit date bounds select a bounded range and cannot be combined with
+`scope=latest`; reversed ranges and conflicting `since`/`from` values are rejected.
+The same parameters are documented
+in OpenAPI at `/api/openapi.json`.
 
 ### Club order
 
@@ -168,9 +174,12 @@ write pages for everything in `data/raw`.
 
 ## What you get
 
-Per club: shots, longest / avg / middle (median) / middle-60% / shortest carry, left/right
-bias (`avg_side`, trimmed mean so a shank can't skew it), dispersion size (`side_stdev`),
-and push/pull counts.
+Per club: shots, longest / avg / middle (median) / typical carry (Middle 60) /
+shortest carry, left/right bias (`avg_side`, trimmed mean so a shank can't skew it),
+dispersion size (`side_stdev`), and push/pull counts. **Typical carry (Middle 60)**
+is the mean after removing the shortest and longest 20% of shots (or the plain mean
+with fewer than five shots); it estimates central distance, not spread. The separate
+**68% dispersion band** is approximately middle ± 1σ and describes shot spread.
 
 Everything viewable is exportable from the browser: the Shots page downloads
 `shots.csv` for the current filter, and `/links.csv` / `/links.jsonl` carry the link

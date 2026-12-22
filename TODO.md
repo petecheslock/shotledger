@@ -5,24 +5,29 @@ Things to fix later. Add entries with `- [ ]`, check off when done.
 Items are listed **in planned execution order** (structural dependencies first).
 Execution order with reasoning at the bottom.
 
-> 2026-12-04: every item below was re-researched against `HEAD` (`0875d01`).
-> Line numbers verified; corrections and expanded scope inline. Key global
-> notes:
-> - **Item 8 is NOT implemented.** Commit `0875d01` ("enhance dispersion map
->   with taller corridor…") touched **only TODO.md** — `figures.py` still has
->   the square view, `X_HALF`, and `height: 520`.
-> - All figures are hand-built **JSON dicts** rendered by `renderFig()` via
->   Plotly **2.35.2 from CDN** (`base.html.jinja:7`); there is **no plotly
->   Python package** and no `scipy`. Anything emitted must be JSON-serializable.
-> - Storage is **SQLite only** (`store.py:77`); no parquet/CSV backends.
->   `session_date` is TEXT `YYYY-MM-DD` (no tz, `parser.py:105`), so string
->   `<=` comparisons are safe everywhere.
+> 2026-12-22: statuses below were audited against the current code. The detailed
+> notes underneath each item are historical research; where they disagree with
+> the status note, **the status note and current code take precedence**.
+>
+> **Current status:** items 1, 2, and 3 are done; item 5 is done in substance;
+> items 4, 6, and 7 are not implemented. Item 8 remains open only
+> if the originally proposed tall vertical corridor is still wanted—the current
+> implementation instead uses a rotated horizontal map with equal axis scaling.
+>
+> Key global notes:
+> - All figures are hand-built **JSON dicts** rendered by Plotly **2.35.2 from
+>   CDN**. Anything emitted must be JSON-serializable; there is no plotly Python
+>   package and no `scipy`.
+> - Storage is **SQLite only**. `session_date` is TEXT `YYYY-MM-DD`, so ISO string
+>   comparisons are safe.
+> - The CLI is now serve-only; historical references to `analyze`, `trends`, and
+>   `dispersion` CLI commands do not describe the current interface.
 
 ## Bugs
 
 ## Tech debt
 
-- [x] **1. Global club ordering: wedges (highest loft) → irons → hybrids → woods → driver**
+- [x] **1. Global club ordering: driver → woods → hybrids → irons → wedges → putter**
   > 2026-12-18: **DONE.** `clubs.py` adds `club_sort_key` / `sort_clubs` /
   > `sort_values` — **longest club first**, the display the owner asked for:
   > driver → woods (3W → 7W) → hybrids → irons (3 → 9) → wedges low-to-high
@@ -140,7 +145,14 @@ Execution order with reasoning at the bottom.
   `club_sort_key` (palette, tabs, lanes, small multiples); doing it later means
   redoing each redesigned view twice.
 
-- [ ] **2. Consolidate "Middle 60%" vs "68%" on a single convention**
+- [x] **2. Consolidate "Middle 60%" vs "68%" on a single convention**
+  > 2026-12-22: **DONE.** The established `middle_60` API field is now labelled
+  > "Typical carry (Middle 60)" everywhere, with a shared explanation distinguishing
+  > central distance from sigma-based spread. The glossary documents the small-sample
+  > behaviour and the difference between its 20%-per-tail trim and robust dispersion's
+  > deviation-ranked exclusion. README and page/glossary tests cover the convention.
+  > The p20/p80 fields for item 4 remain a separate future task.
+
   Two similar-sounding percentages are used for different statistics, which reads
   like an inconsistency to users:
   - `stats.py:25` (`club_stats`) computes `middle_60` = trimmed mean of the middle
@@ -218,7 +230,17 @@ Execution order with reasoning at the bottom.
   distance chart with this stat's final name, and item 7's chat system prompt
   needs the settled data dictionary; cheap now, expensive to rename later.
 
-- [ ] **3. Scope filter: add an end date (bounded from/to range), not just "since"**
+- [x] **3. Scope filter: add an end date (bounded from/to range), not just "since"**
+  > 2026-12-22: **DONE.** Inclusive `from`/`to` filtering works through the store,
+  > API, pages, shared toolbar, presets, scope links, and CSV export. Reversed ranges
+  > are rejected; `scope=latest` cannot be combined with date bounds, and legacy
+  > `since` must agree with an explicit `from`; relative windows remain exclusive
+  > to `since`. Filter parameters are
+  > declared FastAPI dependencies and appear in OpenAPI. The hidden `all-time`
+  > alias is rejected, legacy `since` is preserved in page filters and CSV links,
+  > and scope links retain the selected club. The historical CLI work is obsolete
+  > because the CLI is serve-only.
+
   The date scope is a single open-ended start: one `<input type="date"
   name="since">` on every scoped page (`overview.html.jinja:10`,
   `trends.html.jinja:7`, `dispersion.html.jinja:10`, `shots.html.jinja:16`),
@@ -333,6 +355,11 @@ Execution order with reasoning at the bottom.
   touching every consumer.
 
 - [ ] **4. Redesign "Carry distance by club" so the spread and key values read at a glance**
+  > 2026-12-22: **NOT IMPLEMENTED.** `figures.distance_box()` is still the original
+  > box plot plus raw-shot overlay. There are no percentile helpers, p20/p80
+  > interval fields, range/band/tick encoding, direct value annotations, or direct
+  > figure-structure tests. Item 2's terminology should be settled first.
+
   Current viz: `figures.distance_box()` (figures.py:22-43) — a horizontal
   Plotly box (quartiles/median, outlier dots beyond the whiskers) with raw
   shots overlaid as identical blue dots on the same y line. On the overview
@@ -425,7 +452,14 @@ Execution order with reasoning at the bottom.
   Structural position: **depends on 1 + 2** (order + stat naming); self-contained
   otherwise, so it can land in any spare slot after those.
 
-- [ ] **5. Dispersion map: global 68% / 95% circle toggles to cut noise**
+- [x] **5. Dispersion map: global 68% / 95% circle toggles to cut noise**
+  > 2026-12-22: **DONE IN SUBSTANCE.** Fairway and landing maps have global 68%/95%
+  > buttons, independent club/zone visibility, `Plotly.react` updates, and saved
+  > preferences. Both map types use toggleable scatter traces. The controls are
+  > buttons rather than checkboxes, 68% is the default rather than both, and
+  > 95%-derived gap bands remain layout shapes and are not gated; these are minor
+  > specification differences, not missing core functionality.
+
   The dispersion map (`_fairway_panel.html.jinja`, rendered via
   `renderFairway()` in `base.html.jinja:60-77`, built by `fairway_dispersion()`
   in `figures.py:342-422`) overlays every club's 68% and 95% ellipse in the
@@ -539,6 +573,12 @@ Execution order with reasoning at the bottom.
   conflict with the Trends work (but see pairing note with item 8).
 
 - [ ] **6. Trends redesign: improvement-focused, pooled chronological views**
+  > 2026-12-22: **NOT IMPLEMENTED.** Trends still renders three sparse per-session
+  > `trend_lines()` charts. Dispersion still contains its per-session σ/bias panels
+  > and first-half/second-half improvement summary. The pooled rolling-spread chart
+  > exists there too, but uses chronological shot index rather than dates; bounded
+  > period comparisons and bootstrap/significance analysis have not been added.
+
   (MERGES the former "Refactor the Trends page" and "Replace per-session-per-club
   charts with pooled chronological views" items — one redesign, per that note.)
 
@@ -668,6 +708,9 @@ Execution order with reasoning at the bottom.
   schedule the build after the plumbing items.
 
 - [ ] **7. Data-aware chat assistant ("ask my shot data") backed by the local LLM**
+  > 2026-12-22: **NOT STARTED.** There is no chat route, template, navigation entry,
+  > LLM configuration, tool-calling loop, or related test coverage.
+
   Goal: a chat panel in the web app where the user asks natural-language
   questions about their shots ("has my 7-iron tightened since August?",
   "which club gaps under 150yd?"), and the assistant queries the store and
@@ -810,6 +853,15 @@ Execution order with reasoning at the bottom.
   answers once the item 6 trend machinery exists.
 
 - [ ] **8. Dispersion map: taller corridor + dynamic side window (it reads cramped)**
+  > 2026-12-22: **OPEN ONLY IF THE ORIGINAL DESIGN IS STILL WANTED.** The old
+  > square view, `X_HALF`, and fixed 520px fairway layout no longer exist. The
+  > current map is rotated so carry runs horizontally and side vertically;
+  > `_scaled_view()` preserves equal px/yd scaling and caps the side window at
+  > fairway plus `SIDE_PAD_YD`. Tests explicitly enforce that behavior. This is a
+  > different design from the proposed tall corridor with decoupled side bounds,
+  > so either record it as an accepted alternative and close this item, or specify
+  > the remaining desired layout before changing it.
+
   The fairway dispersion map (`fairway_dispersion()` figures.py:342, framed by
   `_square_view()` figures.py:296 and `_fairway_layout()` figures.py:280) forces a
   **square yd/unit view** (`min_side = 2 * X_HALF = 60` yd, x range derived as
@@ -841,9 +893,9 @@ Execution order with reasoning at the bottom.
 
   ### Expanded scope (verified 2026-12-04)
 
-  **Status: not implemented.** Commit `0875d01` (which added this item) changed
-  only TODO.md; `figures.py` is unchanged since the square design landed. Treat
-  as greenfield.
+  **Historical status (2026-12-04): not implemented.** The current-code status is
+  in the item's 2026-12-22 note above; the square-layout details below are kept
+  only as historical research and must not be applied to current `figures.py`.
 
   How the square lock actually works (localized, no Plotly aspect config):
   - `_square_view()` (`figures.py:296-302`) computes a single `half` from
@@ -925,11 +977,6 @@ Execution order with reasoning at the bottom.
   *position* in the scoped club list, so a club's color changes when filters
   change the club set (more common after item 3). Derive hue from
   `club_sort_key`'s numeric key instead of list position for stable identity.
-- **Declared FastAPI query params** for `/api/*` scope/since/until/club so
-  Swagger at `/api/docs` documents them (currently read raw from
-  `request.query_params`, invisible to docs).
-- **Clean up the hidden `all-time` scope alias** (accepted by `store.py:147,186`,
-  rejected by api/pages) — fold into item 3 if convenient.
 - **Chat conversation history** persisted server-side (item 7 ships stateless;
   only add if multi-device recall is actually wanted).
 - **Streaming chat tokens** (SSE/ReadableStream) — follow-up to item 7's batch
@@ -939,41 +986,22 @@ Execution order with reasoning at the bottom.
 
 ---
 
-## Planned execution order
+## Current execution order (audited 2026-12-22)
 
-1. **Club ordering** — foundation: helper + palette/tabs/lanes used by almost
-   every later item.
-2. **Middle 60% vs 68% convention** — settles the vocabulary that item 4
-   annotates and item 7's system prompt documents.
-3. **Scope end-date (`until`)** — data-layer plumbing; item 6's period
-   comparisons and item 7's tools take it as a parameter.
-4. **Carry distance redesign** — first visual payoff; needs 1+2, self-contained
-   (good filler for any spare slot after those).
-5. **Dispersion map toggles** — isolated UI work; only needs 1; lowest risk of
-   conflicting with the Trends rebuild.
-8. **Dispersion map corridor (taller + dynamic side window)** — same
-   `fairway_dispersion`/`_fairway_layout` surface as 5; do together or back-to-back.
-6. **Trends redesign** (merged with pooled-chronicals item) — big rebuild;
-   start its design research early, but build after 1 and 3.
-7. **Chat assistant** — consumes final names, order, filters, and trend math;
-   last.
+1. **Implement item 4** — add percentile intervals and the annotated carry-range
+   visualization using the settled Middle 60 terminology.
+2. **Decide item 8** — either accept the current rotated equal-scale map and close
+   the item, or specify the desired vertical corridor before changing the figure.
+3. **Implement item 6** — build the pooled, improvement-focused Trends page.
+4. **Implement item 7** — add the data-grounded chat assistant last, using the
+   settled statistics, filters, and trend machinery.
 
-Parallelization notes: 4 and 5 can run in parallel with each other; 8 shares the
-`fairway_dispersion` code with 5 so pair them (not in parallel); 6's design
-research can run in parallel with 3–5 while its build waits; 7 waits for
-everything.
+Items 1, 2, 3, and 5 are complete. The remaining nice-to-have items can be scheduled
+independently, except chat history/streaming, which depend on item 7.
 
-Decision gates to settle in design passes before coding (added by the 2026-12-04
-research):
-- Item 1: numeric sort-key shape and unknown-club placement; whether bag order
-  supersedes `aim_carry_yd` in `aim_window`.
-- Item 2: final display name + column-name scheme for the middle-60 interval
-  (`stats.py` gains lo/hi columns for item 4 either way).
-- Item 3: reject vs resolve-relative for `until` windows (recommend reject);
-  keep-or-delete dead `apply_filters`; fix the `all-time` alias or leave it.
-- Item 6: scipy dependency vs numpy-only trend statistics; single minimum-data
-  gate replacing the current two inconsistent ones.
-- Item 7: verify the gufo endpoint's tool-calling support before building the
-  loop; requests (no new dep) as the default client.
-- Item 8: honest per-axis ellipses (recommended, design-doc intent) vs capped
-  square with `scaleanchor`; clip policy for extreme carry spreads.
+Decision gates still to settle:
+- Item 6: numpy-only statistics vs a new scipy dependency, and one consistent
+  minimum-data policy.
+- Item 7: verify the local endpoint's tool-calling support before building the loop.
+- Item 8: accept the current equal-scale horizontal design or specify the original
+  decoupled vertical-corridor behavior.

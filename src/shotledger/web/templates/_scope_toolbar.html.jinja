@@ -9,7 +9,7 @@
   <input type="hidden" name="{{ name }}" value="{{ value }}">
   {% endfor %}
   {% include "range_fields.html.jinja" %}
-  <button type="submit">Apply</button>
+  <button type="submit" onclick="const dates = [...this.form.querySelectorAll('input[type=date]')]; if (dates.some(input => input.value)) this.form.querySelectorAll('input[name=scope]').forEach(input => input.value = 'all')">Apply</button>
   <button type="submit" title="back to all dates"
-          onclick="this.form.querySelectorAll('input[type=date]').forEach(d => d.value = '')">Clear</button>
+          onclick="this.form.querySelectorAll('input[type=date]').forEach(d => d.value = ''); this.form.querySelectorAll('input[name=scope]').forEach(input => input.value = 'all')">Clear</button>
 </form>

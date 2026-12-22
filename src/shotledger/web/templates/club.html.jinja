@@ -5,11 +5,12 @@
 <div class="cards">
   <div class="card"><div class="num">{{ stat.shots }}</div><div class="lbl">Shots</div></div>
   <div class="card"><div class="num">{{ stat.avg }}</div><div class="lbl">Avg carry (yd)</div></div>
-  <div class="card"><div class="num">{{ stat.middle_60 }}</div><div class="lbl">Middle 60%</div></div>
+  <div class="card"><div class="num">{{ stat.middle_60 }}</div><div class="lbl">{{ middle_60_label }}</div></div>
   <div class="card"><div class="num">{{ stat.longest }} / {{ stat.shortest }}</div><div class="lbl">Longest / shortest</div></div>
   <div class="card"><div class="num">{{ stat.avg_side }}</div><div class="lbl">Avg side (yd)</div></div>
   <div class="card"><div class="num">{{ stat.side_stdev }}</div><div class="lbl">Side σ</div></div>
 </div>
+<p class="muted">{{ middle_60_explanation }} Side σ is the standard deviation of shot direction; the 68% dispersion band is approximately middle ± 1σ.</p>
 <div class="panel">
   <h2>Session history</h2>
   <table>
