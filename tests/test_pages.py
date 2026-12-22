@@ -420,3 +420,75 @@ def _first_report_id(client):
     import json
     reports = json.loads(client.get("/api/reports").content)
     return reports[0]["report_id"]
+
+
+# --- JSON safety of embedded figure payloads -------------------------------
+#
+# Figures reach the browser as `renderFig("id", {{ fig | tojson }})`. Jinja
+# writes NaN/Infinity as bare tokens there: valid JavaScript, invalid JSON.
+# They render today but would break under JSON.parse or a
+# `<script type="application/json">` block, so no page may emit them.
+
+import re
+
+_BAD_JSON_TOKEN = re.compile(r"[:\[,\s](NaN|-?Infinity)[,\]\}\s]")
+
+PAGES = ["/", "/dispersion", "/trends", "/shots", "/links", "/system"]
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_pages_embed_no_nan_or_infinity_when_empty(empty_client, path):
+    resp = empty_client.get(path)
+    assert resp.status_code == 200
+    found = _BAD_JSON_TOKEN.findall(resp.text)
+    assert not found, f"{path} embedded invalid JSON tokens: {set(found)}"
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_pages_embed_no_nan_or_infinity_with_data(loaded_client, path):
+    resp = loaded_client.get(path)
+    assert resp.status_code == 200
+    found = _BAD_JSON_TOKEN.findall(resp.text)
+    assert not found, f"{path} embedded invalid JSON tokens: {set(found)}"
+
+
+def test_report_page_embeds_no_nan_or_infinity(loaded_client):
+    resp = loaded_client.get(f"/report/{REPORT_ID}")
+    assert resp.status_code == 200
+    found = _BAD_JSON_TOKEN.findall(resp.text)
+    assert not found, f"report page embedded invalid JSON tokens: {set(found)}"
+
+
+@pytest.fixture
+def sparse_session_client(tmp_path):
+    """A store whose history has a hole — the shape that produced the bug.
+
+    A club with a one-shot session gets `lr_sigma_robust = None`, which
+    `trend_lines` turned into a bare NaN in the dispersion page's inline
+    figure. The shared 40-shot fixture is a single dense session and never
+    reaches this path, so it cannot guard the regression on its own.
+    """
+    store = Store(tmp_path / "shotledger.db")
+    rows = [
+        {"club": "7 Iron", "session_date": "2026-11-01",
+         "carry_yd": 150.0, "carry_side_yd": 2.0},
+        {"club": "7 Iron", "session_date": "2026-11-01",
+         "carry_yd": 155.0, "carry_side_yd": -3.0},
+        # the lone shot that makes a robust sigma undefined
+        {"club": "7 Iron", "session_date": "2026-11-08",
+         "carry_yd": 152.0, "carry_side_yd": 1.0},
+    ]
+    for i, row in enumerate(rows):
+        row.update(report_id="r1", shot_id=f"s{i}", shot_time=f"10:0{i}")
+    store.upsert_report("r1", url="http://example.invalid/r1")
+    store.append_shots(rows)
+    app = create_app(data_dir=tmp_path, ingest_fn=lambda url, **kw: None)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("path", ["/dispersion", "/trends", "/"])
+def test_sparse_history_embeds_no_nan_or_infinity(sparse_session_client, path):
+    resp = sparse_session_client.get(path)
+    assert resp.status_code == 200
+    found = _BAD_JSON_TOKEN.findall(resp.text)
+    assert not found, f"{path} embedded invalid JSON tokens: {set(found)}"

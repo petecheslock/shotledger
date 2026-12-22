@@ -361,3 +361,36 @@ def test_aim_zone_robust_center_and_worst_case():
     assert row["worst_case_from_aim_yd"] == pytest.approx(row["radius_95"], abs=0.05)
     assert row["worst_case_from_target_yd"] == pytest.approx(
         abs(row["aim_side_yd"]) + row["radius_95"], abs=0.05)
+
+
+def test_robust_mask_excludes_nothing_below_ten_shots():
+    """Documents a sharp edge in the 'robust' statistics.
+
+    The rule is "drop the worst 10%, but never go below _MIN_ROBUST_SHOTS(8)".
+    Those two clauses only both allow an exclusion from n=10 up, so for any
+    club with 9 or fewer shots the robust sigma is *identical* to the raw one.
+    On real session data that is most club+session rows, which matters because
+    improvement() builds its verdicts on lr_sigma_robust.
+    """
+    import numpy as np
+
+    from shotledger.dispersion import _robust_mask
+
+    for n in range(4, 10):
+        values = np.arange(n, dtype=float)
+        assert _robust_mask(values, float(np.median(values))).all(), n
+    ten = np.arange(10, dtype=float)
+    assert (~_robust_mask(ten, float(np.median(ten)))).sum() == 1
+
+
+def test_improvement_verdict_strings():
+    """The verdict thresholds are ±10% change in robust L/R sigma."""
+    from shotledger.dispersion import _verdict
+
+    assert _verdict(10.0, 8.0) == "▼ improving"      # -20%
+    assert _verdict(10.0, 12.0) == "▲ getting wider"  # +20%
+    assert _verdict(10.0, 9.5) == "→ steady"          # -5%
+    assert _verdict(10.0, 9.0) == "▼ improving"       # -10%, inclusive
+    assert _verdict(10.0, 11.0) == "▲ getting wider"  # +10%, inclusive
+    assert _verdict(0.0, 5.0) == "n/a"                # zero baseline
+    assert _verdict(None, 5.0) == "n/a"

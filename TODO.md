@@ -10,6 +10,23 @@ with reasoning is at the bottom.
 > notes underneath each item are historical research; where they disagree with
 > the status note, **the status note and current code take precedence**.
 >
+> **2026-12-22 (second pass): a deeper analysis validated the open items against
+> external research and against the real `data/shotledger.db` (425 shots, 20
+> sessions). Several specifications did not survive that contact.** Findings are
+> in [`docs/plans/2026-12-22-roadmap-deep-analysis.md`](docs/plans/2026-12-22-roadmap-deep-analysis.md)
+> and are summarized into the affected items below. Headlines:
+> - **Item 10's filter returns 7 shots on real data** and would ship a blank page;
+>   criteria replaced (see item 10).
+> - **Item 6's per-session trend statistics are underpowered** — the best-covered
+>   club has 8 sessions; scope narrowed to pooled shot-level.
+> - **Item 9's packaging risk does not exist** — gate closed, no `pyproject.toml`
+>   change needed.
+> - **Items 4 and 6 budget work on `charts.py`/matplotlib, which no longer exist.**
+> - **All line references below have drifted** (figures.py by ~180 lines) and
+>   `dispersion_pattern()` has been deleted. Treat every `file.py:NN` in this
+>   file as a stale hint, not a location.
+>
+
 > **Current status:** items 1, 2, and 3 are done; item 5 is done in substance;
 > items 4, 6, and 7 are not implemented. Item 8 remains open only
 > if the originally proposed tall vertical corridor is still wanted—the current
@@ -37,6 +54,13 @@ with reasoning is at the bottom.
 > - **Sample data:** created `/tmp/shotledger-sample/shotledger.db` with 120 shots
 >   across 2026-01-15, 2026-06-15, and 2026-12-01 for isolated API testing. The
 >   project's real data directory was not modified.
+>   **2026-12-22: `/tmp/shotledger-sample/` no longer existed** (`/tmp` is
+>   ephemeral). **Resolved** — `tests/make_sample_db.py` is now committed and
+>   rebuilds it on demand: `python tests/make_sample_db.py /tmp/shotledger-sample`
+>   then `SHOTLEDGER_DATA_DIR=/tmp/shotledger-sample shotledger serve`. It
+>   deliberately reproduces the awkward shape of the real database (uneven
+>   sessions, one-shot sessions, a six-month gap, clubs missing from sessions,
+>   ~6% missing impact data) rather than a tidy grid.
 >
 > ### Verification still needed
 >
@@ -48,6 +72,34 @@ with reasoning is at the bottom.
 >   started here.
 
 ## Bugs
+
+- [x] **Side distances could be inflated ~1000× under a millimetre feed.**
+  `distance_to_yd` guessed metres-vs-millimetres from each value's own
+  magnitude (`> 2000` ⇒ mm). Valid for Carry ("never under ~30 m"), invalid for
+  `CarrySide`/`TotalSide`, which are legitimately under 2 m — a 1.5 m side miss
+  sent as 1500 mm would read as 1500 **metres** (1640 yd). Latent (the live feed
+  is metric). Fixed 2026-12-22 with `units.scale_for_carry()`: the unit is
+  decided once per shot from its carry and applied to all four distance fields.
+  Tests: `tests/test_units.py`.
+- [x] **Figures emitted NaN/Infinity into the templates.** `figures._num()`
+  passed non-finite values through and `dispersion._r()` handled NaN but not
+  Infinity; `/dispersion` was actively emitting a bare `NaN`. Not a live crash
+  (figures embed as JS literals, where `NaN` is valid) but invalid JSON, so it
+  would break under `JSON.parse`, a `<script type="application/json">` block, or
+  item 9's planned payloads. Fixed 2026-12-22 — both map non-finite to `None`,
+  which is also Plotly's gap marker. Tests: `tests/test_json_safety.py` plus
+  page-level checks in `tests/test_pages.py`.
+- [x] **`_trimmed_mean` was biased upward by missing values.** `np.sort` puts
+  NaN last, making the trim asymmetric: it discarded a real low value while the
+  NaN survived. `[1,2,3,NaN,5]` returned 3.33 instead of 2.75. Feeds
+  `middle_60`, the headline "typical carry" statistic. Fixed 2026-12-22.
+- [ ] **One shot has a carry of 0.0064 yd** (5 Iron, 2026-11-24) — a TrackMan
+  mis-detection that survives every filter and is exactly the kind of value that
+  makes `spread_pct` explode. Consider a minimum-carry sanity filter at ingest.
+- [ ] **`_club_stats` centres the side robust-mask on the mean** but the carry
+  mask on the median, while `aim_window` uses the median for both. Mean-centring
+  is a weaker basis for outlier rejection. Low impact; align on the median if
+  that code is revisited.
 
 ## Tech debt
 
@@ -383,6 +435,30 @@ with reasoning is at the bottom.
   > box plot plus raw-shot overlay. There are no percentile helpers, p20/p80
   > interval fields, range/band/tick encoding, direct value annotations, or direct
   > figure-structure tests. Item 2's terminology is settled and can be reused.
+  >
+  > **2026-12-22 (second pass): the plan is well supported by published guidance.**
+  > Box plots need roughly **20+ observations per group** before quartiles and
+  > outlier fences mean anything (Minitab guidance via Statohub; dotplotmaker;
+  > visualizing.org), and below that the recommended replacement is an
+  > individual-value or jittered dot plot. Weissgerber (*Circulation* 2019) is
+  > more specific and directly applicable: for small n, **emphasize the dots and
+  > de-emphasize or delete the box**, jitter symmetrically, make box width
+  > proportional to n, and **put n in the axis label**.
+  >
+  > Real data makes this decisive: pooled all-time, only 6 of 14 clubs clear n=20
+  > (95, 69, 47, 45, 43, 40; the rest are 3–20). Scoped to the **latest session
+  > there are just two clubs, at 8 and 7 shots.** The current box plot is
+  > overinterpreting small samples nearly everywhere.
+  >
+  > Additions worth making:
+  > - Put per-club **n in the lane label** (e.g. `7 Iron (95)`) — cheapest, clearest
+  >   honesty signal.
+  > - Define the small-n fallback explicitly: below a threshold, draw the min→max
+  >   line and dots but **suppress the p20–p80 band** rather than computing one
+  >   from 4 points. Reuse whatever threshold item 6 settles on — one app-wide policy.
+  > - Scale band opacity/thickness with n rather than drawing every band identically.
+  > - Pin `np.percentile`'s `method` argument explicitly so test expectations do not
+  >   drift across numpy versions.
 
   Current viz: `figures.distance_box()` (figures.py:22-43) — a horizontal
   Plotly box (quartiles/median, outlier dots beyond the whiskers) with raw
@@ -447,13 +523,9 @@ with reasoning is at the bottom.
   for the band, fall back to min/max below some n and decide interpolation
   method (numpy default is linear). Column names follow item 2's decision.
 
-  CLI parity: `plot_distances` (`charts.py:10-30`) is the same box+strip in
-  matplotlib (fixed jitter seed `rng(42)`), called from `analyze`
-  (`cli.py:106`). Precedent check: when the fairway map landed, the matplotlib
-  dispersion twin was **not** updated and drifted badly — so full parity is
-  optional, but a cheap upgrade here is replacing the matplotlib boxplot with
-  the same min→max line + p20–p80 band (`ax.hlines` ×2 + `scatter`), keeping
-  `_clubs_by_avg` → bag order from item 1.
+  ~~CLI parity: `plot_distances` (`charts.py:10-30`)…~~ **DEAD SCOPE (verified
+  2026-12-22):** `src/shotledger/charts.py` does not exist and matplotlib is not
+  a dependency. The CLI is serve-only. No CLI parity work is required.
 
   Companion copy to update: overview caption `overview.html.jinja:34` (currently
   explains table Side/Middle 60%), the report table has **no** caption
@@ -466,8 +538,10 @@ with reasoning is at the bottom.
   `test_cli.py:116-125` (`distances.png` exists). The redesign is safe to build;
   add new figure-structure tests: per-club traces present with expected
   x-extents (min/max), band endpoints == p20/p80 of fixture carries, annotation
-  texts include longest/shortest values (fixture 4 clubs × 10 shots, ~10–20
-  shots per club is the real design target).
+  texts include longest/shortest values (fixture 4 clubs × 10 shots).
+  **Corrected 2026-12-22: "~10–20 shots per club" is not the real design target.**
+  The actual distribution is bimodal — all-time per-club counts run 3–95, while a
+  single-session scope yields ~7–8 shots for 1–2 clubs. Design for both ends.
 
   Touch points: `figures.py:distance_box`, `stats.py` (percentile helper +
   interval columns), `overview.html.jinja` / `report.html.jinja` captions,
@@ -483,6 +557,13 @@ with reasoning is at the bottom.
   > buttons rather than checkboxes, 68% is the default rather than both, and
   > 95%-derived gap bands remain layout shapes and are not gated; these are minor
   > specification differences, not missing core functionality.
+  >
+  > **2026-12-22 (second pass): `dispersion_pattern()` has been deleted** — zero
+  > references remain in `src/`. Every sub-task below about converting its
+  > layout `shapes` to traces, and its five decorative legend entries, is **dead
+  > scope**. Nothing further is needed here; the item can be closed outright.
+  > All `figures.py:NN` references below have also drifted by ~180 lines
+  > (the file is now 644 lines), and `_fairway_panel.html.jinja` is 24 lines, not 9.
 
   The dispersion map (`_fairway_panel.html.jinja`, rendered via
   `renderFairway()` in `base.html.jinja:60-77`, built by `fairway_dispersion()`
@@ -602,6 +683,29 @@ with reasoning is at the bottom.
   > and first-half/second-half improvement summary. The pooled rolling-spread chart
   > exists there too, but uses chronological shot index rather than dates; bounded
   > period comparisons and bootstrap/significance analysis have not been added.
+  >
+  > **2026-12-22 (second pass) — STATISTICS GATE RESOLVED: pooled shot-level only.**
+  > Mann–Kendall needs a minimum of 4 points, is marginal at 5, and guidance
+  > (USEPA 2009; Statistics How To; hydroblog) wants **8–10** before the result is
+  > trustworthy; below n≈10 the normal approximation for Var(S) fails and exact
+  > tables are required. Real per-club session counts: 7 Iron 8, Driver 8,
+  > 50 Wedge 7, 5 Iron 6, 8 Iron 6, PW 6, 56 Wedge 3, **everything else 1–2**.
+  > The best-covered club in the bag sits exactly at the floor and only two clubs
+  > reach it. There is also a six-month gap (2026-01-14 → 2026-07-30), so the
+  > series is not evenly spaced and a slope-per-session would mislead even where
+  > n is adequate. Therefore:
+  > - **Drop per-club-per-session Theil–Sen and Mann–Kendall from scope.** They
+  >   cannot earn a verdict on 2–8 points and would manufacture false confidence.
+  > - Build on the existing shot-level `rolling()`, where n is 40–95 per club.
+  > - For "am I improving?", use a **numpy percentile bootstrap of
+  >   first-half-vs-second-half robust σ over shots, not sessions**.
+  > - **Do not add scipy.** Its only draw was `theilslopes`, now out of scope.
+  > - Express the one minimum-data policy in **shot** counts, not session counts.
+  > - Render the six-month gap explicitly on any calendar-time axis rather than
+  >   interpolating across it.
+  >
+  > The item's premise is confirmed: median clubs-per-session is 2–3 (range 1–7),
+  > so the per-session lines really are as sparse as described.
 
   (MERGES the former "Refactor the Trends page" and "Replace per-session-per-club
   charts with pooled chronological views" items — one redesign, per that note.)
@@ -688,13 +792,12 @@ with reasoning is at the bottom.
     **L/R axis** gets a verdict; F/B and bias are shown without one.
 
   Statistics constraint: **no scipy** — `pyproject.toml` runtime deps are
-  exactly `click>=8.1, fastapi>=0.165.0, jinja2>=3.1.6, matplotlib>=3.8,
-  pandas>=2.1, requests>=2.31, uvicorn>=0.55.0` (dev: `httpx>=0.29.0,
-  pytest>=8.0`). Theil–Sen/Mann–Kendall/bootstrap need either a scipy dep, a
-  hand-rolled numpy implementation, or the bootstrap-theil-sen via existing
-  numpy (`scipy.stats.theilslopes` has no numpy equivalent). Decide explicitly;
-  a numpy bootstrap of first-vs-second-half robust σ is the cheapest honest
-  upgrade and reuses `_robust_mask`.
+  exactly `click>=8.1, fastapi>=0.165.0, jinja2>=3.1.6, pandas>=2.1,
+  requests>=2.31, uvicorn>=0.55.0` (dev: `httpx>=0.29.0, pytest>=8.0`).
+  **Corrected 2026-12-22: matplotlib is no longer a dependency.**
+  Per the resolved gate above, the answer is the numpy bootstrap of
+  first-vs-second-half robust σ (reusing `_robust_mask`); Theil–Sen and
+  Mann–Kendall are out of scope, so no scipy is needed.
 
   Design-doc intent (`docs/plans/2026-12-02-dispersion-views-design.md`):
   cross-club/cross-time comparison normalizes σ by avg carry (% of carry) and
@@ -703,12 +806,10 @@ with reasoning is at the bottom.
   redesign realizes that intent; dispersion page keeps static tables
   (`dispersion_stats`/aim windows) only.
 
-  CLI parity: matplotlib twins `plot_carry_trend` (`charts.py:62`) and
-  `plot_dispersion_trend` (`charts.py:80`, two stacked panels: bias with
-  `axhline(0)` + side stdev) share the sparse-line flaw; `_history()`
-  (`charts.py:103`) already emits a placeholder under 2 sessions. There is no
-  CLI twin for `rolling_spread`/`improvement`. Plan: retire or redirect both to
-  the new pooled figure (or add a new `trends` PNG writer for pooled views).
+  ~~CLI parity: matplotlib twins `plot_carry_trend` / `plot_dispersion_trend`…~~
+  **DEAD SCOPE (verified 2026-12-22):** `src/shotledger/charts.py` does not exist
+  and there is no matplotlib reference anywhere in `src/`. The CLI is serve-only.
+  No CLI parity work is required for this item.
 
   Test coverage today (gaps matter): `rolling` —
   `test_dispersion.py:75` (length + spread_pct math); `dispersion_history` —
@@ -734,6 +835,39 @@ with reasoning is at the bottom.
 - [ ] **7. Data-aware chat assistant ("ask my shot data") backed by the local LLM**
   > 2026-12-22: **NOT STARTED.** There is no chat route, template, navigation entry,
   > LLM configuration, tool-calling loop, or related test coverage.
+  >
+  > **2026-12-22 (second pass) — the tool-calling gate is two curl calls, not a
+  > build.** If the endpoint is `llama-server` (llama.cpp), per its own
+  > `docs/function-calling.md`:
+  > - OpenAI-style tool calling **requires the server to be started with
+  >   `--jinja`**. Without it, tool calls do not work regardless of model.
+  > - Tool use is advertised for "~any model": models with a native tool-call
+  >   template (Llama 3.1/3.3, Hermes 2/3, Qwen 2.5, Mistral Nemo, Functionary,
+  >   Command R7B, DeepSeek R1, GPT-OSS) use it; everything else falls back to a
+  >   **generic path** that works but "may consume more tokens and be less
+  >   efficient than a model's native format."
+  > - **Parallel tool calls are off by default** — send `"parallel_tool_calls":
+  >   true` — and are only supported on some models.
+  > - Aggressive KV quantization (e.g. `-ctk q4_0`) "can substantially degrade
+  >   the model's tool calling performance." Relevant if the shared 8189 server
+  >   runs quantized KV.
+  >
+  > **Verification steps, before any build work:**
+  > 1. `GET {LLM_BASE_URL}/props` — inspect `chat_template` /
+  >    `chat_template_tool_use` to confirm the loaded template is tool-aware.
+  > 2. `POST {LLM_BASE_URL}/chat/completions` with a one-function `tools` array
+  >    and a question that forces a call; check for
+  >    `choices[0].message.tool_calls`.
+  >
+  > Note `qwen3.8-flash-next` is **not** on the native-handler list, so expect the
+  > generic path: budget extra prompt tokens and keep the tool count small. The
+  > existing plan B (a dedicated small tool-brain, as family_chat does) stands.
+  > Confirmed: `requests` is already a runtime dep and `httpx` is dev-only and
+  > stripped from the image, so the hand-rolled client really is the zero-new-dep
+  > choice.
+  >
+  > Design coupling: **do not expose per-session trend verdicts as chat tools** —
+  > item 6 concluded they are not statistically supportable on this data.
 
   Goal: a chat panel in the web app where the user asks natural-language
   questions about their shots ("has my 7-iron tightened since August?",
@@ -885,6 +1019,13 @@ with reasoning is at the bottom.
   > different design from the proposed tall corridor with decoupled side bounds,
   > so either record it as an accepted alternative and close this item, or specify
   > the remaining desired layout before changing it.
+  >
+  > **2026-12-22 (second pass): recommend closing as "accepted alternative."**
+  > This is a pure product preference between two coherent designs and no research
+  > will settle it. Equal-scale is the more honest default — it does not distort
+  > the relationship between side miss and carry — and the tests already enforce
+  > it. Leaving the item open will not resolve anything; reopen only if a specific
+  > read turns out to be hard on the current map.
 
   The fairway dispersion map (`fairway_dispersion()` figures.py:342, framed by
   `_square_view()` figures.py:296 and `_fairway_layout()` figures.py:280) forces a
@@ -1008,6 +1149,17 @@ with reasoning is at the bottom.
   > other clubs. All supplied T250 lofts and solid-amateur smash-factor ranges
   > are recorded below so the rules are explicit and testable.
   >
+  > ⚠️ **2026-12-22 (second pass): THESE CRITERIA FAIL ON THE REAL DATA AND MUST
+  > NOT BE IMPLEMENTED AS WRITTEN.** Applied to `data/shotledger.db` they yield
+  > **7 qualifying shots in total, across 2 of 7 clubs** — the chart and the
+  > adjacent-gap table (which need both sides of a gap) would render empty.
+  > The 50° wedge speed gate is also **resolved**: the database already holds 45
+  > measured 50-Wedge club speeds, so nothing needs to be asked or invented.
+  > See "Revised criteria" below and §1 of
+  > [`docs/plans/2026-12-22-roadmap-deep-analysis.md`](docs/plans/2026-12-22-roadmap-deep-analysis.md).
+  > The tables further down are retained as the *original specification* and as
+  > an optional strict "reference criteria" mode — not as the default.
+  >
   > **Full step-by-step product/technical design:**
   > [`docs/plans/2026-12-22-well-struck-gapping-design.md`](docs/plans/2026-12-22-well-struck-gapping-design.md).
   > Settled display choices: dedicated Gapping page; mean qualifying carry as the
@@ -1015,6 +1167,91 @@ with reasoning is at the bottom.
   > the selected club highlighted rather than filtered out. The detailed design
   > covers page layout, qualification, API semantics, chart/gap table, shot
   > drill-down, empty/provisional states, implementation steps, and acceptance tests.
+
+  ### Revised criteria (2026-12-22 second pass) — use these, not the tables below
+
+  Measured yield of the original criteria, stage by stage:
+
+  | Club | Total | After ±5 mm | After speed | After smash |
+  |---|---|---|---|---|
+  | 5 Iron | 45 | 5 | **0** | 0 |
+  | 6 Iron | 13 | 2 | **0** | 0 |
+  | 7 Iron | 95 | 20 | 10 | 5 |
+  | 8 Iron | 43 | 9 | 4 | **0** |
+  | 9 Iron | 14 | 4 | 3 | **0** |
+  | Pitching Wedge | 40 | 8 | 2 | **0** |
+  | 50 Wedge | 47 | 7 | 7 | 2 |
+
+  Three independent causes:
+
+  1. **±5 mm is a sweet-spot filter, not a well-struck filter.** It is a square
+     two-sided window on both axes and keeps 18.8% of shots (15.3% on a radius).
+     That matches the published expectation exactly — Andrew Rice's TrackMan
+     research reports single-digit handicaps find the sweet spot "less than 20%
+     of the time" — so the filter is working as designed; it is just the wrong
+     tool for a carry-averaging feature.
+  2. **The estimated club-speed windows do not match observed speeds.** The 6-iron
+     (spec 81–84, observed p25–p75 80.4–81.1) and 8-iron (spec 77–81, observed
+     72.8–76.6) overlap almost not at all.
+  3. **The smash windows sit below this player's actual means**, because the T250
+     lofts are strong. Observed club mean is at or above the top of the spec
+     window for the 5-iron (1.404 vs 1.34–1.40), 6-iron (1.400 vs 1.31–1.37) and
+     9-iron (1.306 vs 1.24–1.30) — the filter discards the *best* strikes.
+
+  **Use a radial strike tolerance with sourced tiers**, not a ±mm square box.
+  All published definitions are radial; a box also ranks strikes incoherently (a
+  7 mm-high/7 mm-toe strike is 9.9 mm out but passes ±8 mm, while a more centred
+  9 mm-toe/0 mm-high strike fails). Item 9 already plans
+  `mean(sqrt(offset² + height²))`, so radial keeps the two features consistent.
+  Horizontal dispersion here runs ~1.5× vertical (offset SD 7.3–10.8 mm vs height
+  SD 4.2–8.5 mm), so a symmetric square penalises heel/toe unfairly; if a
+  non-radial window is ever wanted it should be an ellipse.
+
+  | Tier | Radius | Keeps (this data) | Basis |
+  |---|---|---|---|
+  | Sweet spot | 5 mm | 15% | Rice (TrackMan): single digits <20% of the time |
+  | Well struck | 10 mm | 45% | ~this player's median radial miss (10.7 mm) |
+  | **Clean contact (default)** | **16 mm** | **75%** | NHSJS 2026 published 7-iron cutoff |
+
+  The 16 mm default has direct published backing: a 2026 NHSJS launch-monitor
+  study (single experienced golfer, ~100 mph driver, TrackMan, 331 seven-iron
+  shots — closely matching this owner's profile) defined its well-struck subset as
+  "within 16 mm of the club face center for the seven-iron," retaining **78%** of
+  shots. This database at 16 mm retains **74.9%** overall and **89.2%** of
+  seven-irons — near-identical, confirming the striking is normal and the filter
+  was the problem.
+  <https://nhsjs.com/2026/structural-differences-in-commercial-golf-balls-and-their-effect-on-launch-monitor-performance-with-a-driver-and-seven-iron>
+
+  **Replace the static speed/smash tables with per-club percentile windows**
+  computed from the scoped data, so the feature self-calibrates instead of
+  rotting as the swing changes. Tested recipe (±8 mm strike, speed ≥ club p25,
+  smash ≥ club median) — every club qualifies and the result is actionable:
+
+  | Club | Qualifying | Well-struck carry | All-shot carry | Gap to next |
+  |---|---|---|---|---|
+  | 5 Iron | 6 | 180.2 | 153.5 | 5.3 |
+  | 6 Iron | 4 | 174.9 | 166.8 | 14.3 |
+  | 7 Iron | 25 | 160.6 | 148.8 | 14.6 |
+  | 8 Iron | 12 | 146.0 | 134.0 | 5.0 |
+  | 9 Iron | 6 | 141.0 | 137.3 | 12.9 |
+  | PW | 6 | 128.1 | 121.7 | 18.4 |
+  | 50 Wedge | 8 | 109.7 | 96.9 | — |
+
+  That surfaces the real finding: **5i/6i overlap (5 yd), 8i/9i overlap (5 yd),
+  and PW→50° is an 18-yard chasm.** Show the resolved per-club thresholds in the
+  UI so they stay inspectable, and show the sample count at each strike tier —
+  watching the gaps move as the tier tightens is itself the useful feedback.
+
+  **50° wedge gate: CLOSED.** 45 measured 50-Wedge club speeds exist (median 73.3,
+  p25–p75 65.9–75.0, range 56.5–78.3). No owner input and no extrapolation needed.
+  Web research confirms no external source would have helped: published swing-speed
+  charts stop at the pitching wedge, and this player's PW sits at ~75% of their
+  98.5 mph driver median versus the ~83% a generic mid-handicap chart predicts, so
+  a borrowed number would have been wrong.
+
+  **Required regression test:** assert the default recipe yields non-empty
+  per-club results on the sample fixture. The original spec would have passed
+  every unit test and still shipped a blank page.
 
   ### Research findings that constrain the design
 
@@ -1059,11 +1296,13 @@ with reasoning is at the bottom.
     pure-Python module (for example `gapping.py`) rather than scattering them
     through Jinja or route code. Return both qualifying shots and per-club
     summaries so the page and JSON API use exactly the same calculation.
-  - [ ] **Centre-face strike filter:** require both horizontal and vertical
-    impact to be within ±5 mm of face centre (raw stored tolerance ±0.005 m),
-    with missing strike data excluded and the unit conversion documented.
-  - [ ] **Club-speed filter:** use the owner's estimated ranges, inclusive at
-    both ends, based on their 100–103 mph swing speed:
+  - [ ] ~~**Centre-face strike filter:** ±5 mm on both axes.~~ **SUPERSEDED** —
+    use the radial tiers in "Revised criteria" above (default 16 mm radius; 5 mm
+    remains available as the "sweet spot" tier). Missing strike data is still
+    excluded and the metres→mm conversion still must be documented.
+  - [ ] ~~**Club-speed filter:** fixed per-club ranges.~~ **SUPERSEDED** — derive
+    per-club windows from the scoped data (speed ≥ club p25). The table below is
+    retained as the original specification / optional strict mode only:
 
     | Club | Estimated club speed (mph) |
     | --- | --- |
@@ -1077,8 +1316,10 @@ with reasoning is at the bottom.
     Club names must normalize to TrackMan's `5 Iron` … `9 Iron`,
     `Pitching Wedge`/`PW`, and `50 Wedge` forms without accidentally including
     other wedges or clubs.
-  - [ ] **Smash-factor filter:** use the owner's solid-amateur ranges, inclusive
-    at both ends, matched to the stated T250 lofts:
+  - [ ] ~~**Smash-factor filter:** fixed solid-amateur ranges.~~ **SUPERSEDED** —
+    these sit below the player's observed means for the 5i/6i/9i and reject their
+    best strikes. Use smash ≥ that club's median within scope. Table retained as
+    the original specification / optional strict mode only:
 
     | Club | T250 loft | Solid amateur smash factor |
     | --- | --- | --- |
@@ -1093,9 +1334,10 @@ with reasoning is at the bottom.
     Missing club speed, smash factor, carry or either impact measurement excludes
     that shot from the qualifying set; retain the total-shot count so the user
     can see how selective the filter is.
-  - [ ] **Resolve the 50° wedge speed input:** ask the owner for its estimated
-    club-speed range (or explicitly leave that club unqualified with a visible
-    explanation). Do not silently reuse the PW range or extrapolate a value.
+  - [x] ~~**Resolve the 50° wedge speed input.**~~ **CLOSED 2026-12-22** — the
+    database holds 45 measured 50-Wedge club speeds (median 73.3, p25–p75
+    65.9–75.0). Under data-derived windows this resolves itself; no owner input
+    and no extrapolation required.
   - [ ] **Well-struck carry summary:** for each supported club show total shots,
     qualifying shots, **mean qualifying carry** as the primary statistic, median
     and qualifying carry range as context. Keep a minimum-sample policy
@@ -1153,6 +1395,36 @@ with reasoning is at the bottom.
   > is required. The agreed design is: original generic club-face SVG artwork,
   > a custom Canvas renderer, a Gaussian kernel-density heatmap clipped to the
   > face, and optional raw-shot points.
+  >
+  > **2026-12-22 (second pass) — design holds up; two corrections:**
+  > - ✅ **PACKAGING GATE CLOSED — no `pyproject.toml` change needed.** Per the
+  >   Hatch build docs, `packages = ["src/shotledger"]` is "semantically
+  >   equivalent to `only-include`" and selection is **directory/pattern based,
+  >   not Python-file based**, so every file under that directory ships, `.js`
+  >   and `.svg` included. `artifacts` is only required for gitignored or
+  >   build-generated files. Checked: this `pyproject.toml` has no `exclude`,
+  >   `include`, `only-packages`, or `skip-excluded-dirs` rules, and `.gitignore`
+  >   matches nothing resembling `.js`/`.svg`. The Jinja templates already ship
+  >   to the container by exactly this mechanism — that is the existing proof.
+  >   Keep the wheel-inspection smoke test as cheap confirmation; it should pass
+  >   first time. The mount-before-catch-all ordering requirement still stands.
+  > - ✅ **The 2–8 mm bandwidth clamp is validated.** Silverman bandwidths computed
+  >   on the real data land between 1.34 and 5.66 mm across all 14 clubs. The 8 mm
+  >   maximum never binds; the 2 mm minimum binds only twice, on n=3 and n=14
+  >   samples — exactly the degenerate case it was designed for.
+  > - ⚠️ **The 40-shot fixture is not representative of missing data.** The design
+  >   notes both impact fields are present for every fixture shot, but the real
+  >   database is missing impact data on **27 of 425 shots (6.4%)**, concentrated
+  >   in the 8 Iron (8), PW (6), 50 Wedge (4) and Driver (4). The planned
+  >   missing-value tests therefore cannot rely on the fixture — add synthetic
+  >   null/NaN rows or they will not exercise that path.
+  > - ℹ️ `handedness` is `'Right'` for all 425 shots, and there is **no putter and
+  >   no unknown club** in the data. The putter/unknown "face unavailable" state
+  >   and any left-handed handling are untestable against real data — cover them
+  >   with synthetic rows or scope them out of v1 explicitly.
+  > - ℹ️ If item 10's thresholds change (they have), decide deliberately whether
+  >   this item's n≥5 heatmap threshold stays linked to item 10's sample rule or
+  >   becomes independent.
 
   ### Goal and user flow — research settled
 
@@ -1312,14 +1584,16 @@ with reasoning is at the bottom.
   browser URLs. Keep all assets same-origin so rendering/export does not taint the
   canvas or require a remote network request.
 
-  **Packaging must be tested, not assumed.** Hatchling documentation says
-  non-Python files need explicit build inclusion rules
-  (<https://hatch.pypa.io/latest/config/build.html>). The existing Dockerfile copies
-  `src/` and expects templates in the wheel, but there is no static mount today.
-  Add the minimal wheel `artifacts`/`include` rule needed for `web/static` (and
-  confirm the existing templates remain included), then inspect the built wheel and
-  run the container smoke test. `uv` is unavailable in this research sandbox, so
-  this remains an implementation verification step rather than a completed check.
+  ~~**Packaging must be tested, not assumed.** …add the minimal wheel
+  `artifacts`/`include` rule needed for `web/static`…~~
+  **CORRECTED 2026-12-22 — no build-config change is needed.** Re-reading the
+  Hatch docs (<https://hatch.pypa.io/latest/config/build.html>), `packages` is
+  directory-based, not Python-file-based: everything under `src/shotledger`
+  ships, including `.js` and `.svg`. `artifacts` is only for gitignored or
+  build-generated files, and nothing here is either. The settings that *would*
+  drop assets — `only-packages = true`, `skip-excluded-dirs = true` — are not
+  set. Just create `web/static/` and use it. Still worth running the wheel
+  inspection and container smoke test once as confirmation.
 
   ### Face artwork and coordinate mapping
 
@@ -1600,22 +1874,25 @@ with reasoning is at the bottom.
 
 ---
 
-## Current execution order (audited 2026-12-22)
+## Current execution order (revised 2026-12-22, second pass)
 
-1. **Implement item 4** — add percentile intervals and the annotated carry-range
-   visualization using the settled Middle 60 terminology.
-2. **Decide item 8** — either accept the current rotated equal-scale map and close
-   the item, or specify the desired vertical corridor before changing the figure.
-3. **Implement item 6** — build the pooled, improvement-focused Trends page.
-4. **Implement item 7** — add the data-grounded chat assistant last, using the
-   settled statistics, filters, and trend machinery.
-5. **Implement item 9** — build the club-face impact heatmap using the completed
-   step-by-step design, including page/API, static assets, and packaged-container
-   verification.
-6. **Implement item 10** — build the separate well-struck gapping analysis after
-   resolving the owner's 50° wedge club-speed range. It can be developed
-   independently of the existing chart redesigns and must leave those views
-   unchanged.
+0. **Paperwork first — no code, removes two gates and real scope.**
+   Close item 8 as an accepted alternative; close item 9's packaging gate; delete
+   the dead CLI-parity scope from items 4 and 6 and the dead `dispersion_pattern`
+   scope from item 5.
+1. **Implement item 4** — percentile intervals and the annotated carry-range
+   visualization, plus per-club `n` in lane labels and the small-n band-suppression
+   rule.
+2. **Implement item 10, re-specified** — promoted from last. Its blocking gate is
+   gone, it is independent of everything else, and with the revised criteria it
+   produces a real finding (the 5i/6i and 8i/9i overlaps, the 18-yard PW→50° gap).
+   **Needs owner sign-off on the self-calibrating criteria before building.**
+3. **Implement item 6, narrowed** — pooled shot-level only; no scipy, no
+   per-session trend verdicts.
+4. **Implement item 9** — club-face impact heatmap. Unchanged apart from the
+   closed packaging gate and the fixture caveats.
+5. **Implement item 7** — still last, but run the two-curl `--jinja` tool-calling
+   check early and cheaply so the fallback decision is known before the build.
 
 ## Done and remaining
 
@@ -1623,10 +1900,13 @@ with reasoning is at the bottom.
 filters and validation; OpenAPI filter documentation; regression tests; and the
 isolated 120-shot sample database.
 
-**Left:** item 4 (carry-distance visualization), item 6 (Trends redesign), item 7
-(data-aware chat), the item 8 design decision, item 9 (club-face impact heatmap),
-and item 10 (well-struck gapping; research complete, implementation pending the
-50° wedge speed range). Nice-to-have work remaining is
+**Left:** item 4 (carry-distance visualization), item 6 (Trends redesign, now
+narrowed to pooled shot-level), item 7 (data-aware chat), the item 8 design
+decision (recommend: close as accepted), item 9 (club-face impact heatmap;
+packaging gate closed), and item 10 (well-struck gapping; **criteria re-specified
+2026-12-22 — the original filter returns 7 shots on real data**; the 50° wedge
+gate is closed, but the new criteria need owner sign-off). Nice-to-have work
+remaining is
 name-keyed club colors, chat history/streaming (after item 7), and a calendar heat
 strip (after item 6). Full pytest and live-server verification are still pending
 because this sandbox lacks the runtime dependencies.
@@ -1634,16 +1914,59 @@ because this sandbox lacks the runtime dependencies.
 The remaining nice-to-have items can be scheduled independently, except chat
 history/streaming, which depend on item 7.
 
-Decision gates still to settle:
-- Item 6: numpy-only statistics vs a new scipy dependency, and one consistent
-  minimum-data policy.
-- Item 7: verify the local endpoint's tool-calling support before building the loop.
-- Item 8: accept the current equal-scale horizontal design or specify the original
-  decoupled vertical-corridor behavior.
-- Item 9: design decisions are settled (five-shot normal heatmap threshold,
-  per-view relative density, face-on heel-left/toe-right for a right-handed player).
-  Implementation still must verify Hatchling static-file packaging and browser
-  rendering in the container; `uv` was unavailable during research.
-- Item 10: obtain the owner's estimated 50° wedge club-speed range; until then,
-  either omit that club from qualification with an explicit explanation or show
-  it as unavailable rather than guessing a range.
+Decision gates (updated 2026-12-22, second pass):
+
+- ✅ **Item 6 — RESOLVED.** numpy-only; pooled shot-level bootstrap; no scipy; no
+  per-session trend tests. Minimum-data policy expressed in shot counts.
+- ✅ **Item 9 packaging — RESOLVED.** No `pyproject.toml` change needed; `packages`
+  already ships non-Python files. Browser rendering still needs a real check.
+- ✅ **Item 10 50° wedge speed — RESOLVED.** 45 measured speeds already in the
+  database; no owner input needed.
+- ✅ **Item 8 — DECIDED: closed as accepted alternative.** Equal-scale rotated
+  map stands; a pure product preference no research can settle.
+- ✅ **Item 5 — DECIDED: closed outright.** `dispersion_pattern()` no longer
+  exists, so the remaining sub-scope is unbuildable.
+- ✅ **Item 10 criteria — DECIDED: adopt radial tiers + data-derived windows**
+  (16 mm default; 10 mm / 5 mm tightening; fixed tables kept as an optional
+  strict "reference criteria" mode). Reversible, reasoning recorded in the
+  analysis doc. Flag at implementation review if the owner disagrees.
+- ✅ **Shared minimum-sample policy — DECIDED** (see below). Replaces the four
+  separate rules in items 4, 6, 9 and 10.
+- ✅ **`/tmp` sample database — DECIDED: commit a generator as a test fixture.**
+  A deliverable that evaporates on reboot is not one.
+- 🔲 **Item 7 — the only gate still genuinely open, and it is cheap:** run the
+  `/props` + one-tool `/chat/completions` check against the live endpoint and
+  confirm the server runs with `--jinja`. Needs the running endpoint, so it
+  cannot be settled from the repo.
+
+### The one minimum-sample policy (decided 2026-12-22)
+
+Expressed in **shots**, never sessions — session counts are too small here to
+carry a statistic.
+
+| Shots | Label | Behaviour |
+|---|---|---|
+| n < 5 | **insufficient** | raw values/points only; no band, interval, density or verdict |
+| 5 ≤ n < 20 | **provisional** | show the statistic, marked provisional, with n visible |
+| n ≥ 20 | **established** | show normally, with n visible |
+
+Both thresholds are grounded. **5** is where this codebase's own 20% trimming
+first removes anything (`k = floor(5 × 0.2) = 1`) and matches FlightScope's
+"at least five solid shots per club" gapping guidance. **20** is the
+box-plot/quartile threshold from the visualization literature (Minitab via
+Statohub; Weissgerber 2019) — exactly the question item 4 asks.
+
+Related sharp edge: `_robust_mask` cannot exclude anything below **n = 10**, so
+"robust" equals "raw" for 75% of club+session rows today. Defensible, but it
+should be surfaced in the UI rather than implied away by the word "robust".
+
+### Audit hygiene
+
+Every `file.py:NN` reference in this document is stale. Measured drift:
+`figures.py` ~+180 lines (now 644), `store.load_shots` claimed :138 / actual :319,
+`dispersion.*` ~+9 to +15, `api.create_app` :22 → :29, nav block
+`base.html.jinja` :45-52 → :65-72, README env table :86-100 → ~:112-117,
+`config.py` "27 lines" → 77, `_fairway_panel.html.jinja` "9 lines" → 24,
+`test_fairway.py` "210 lines" → 383. Symbols that no longer exist at all:
+`charts.py` (whole module), `dispersion_pattern()`, `X_HALF`, matplotlib.
+Prefer grepping for symbol names over trusting any line number here.

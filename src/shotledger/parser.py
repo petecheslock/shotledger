@@ -3,7 +3,7 @@
 import math
 import re
 
-from .units import M_TO_YD, distance_to_yd, mps_to_mph
+from .units import M_TO_YD, mps_to_mph, scale_for_carry
 
 SHOT_COLUMNS = [
     "report_id", "shot_id", "session_date", "shot_time", "club", "ball_type",
@@ -53,6 +53,7 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
         return None
     tee = m.get("TeePosition") or [None, None, None]
     tee = (list(tee) + [None, None, None])[:3]
+    _to_yd = scale_for_carry(m["Carry"])
     try:
         return {
             "report_id": report_id,
@@ -61,10 +62,12 @@ def _parse_stroke(stroke, report_id, session_date, group_club, ball_type, hidden
             "shot_time": stroke.get("Time") or "",
             "club": pretty_club(stroke.get("Club") or group_club),
             "ball_type": ball_type or stroke.get("Ball") or "",
-            "carry_yd": distance_to_yd(m["Carry"]),
-            "total_yd": distance_to_yd(m.get("Total")),
-            "carry_side_yd": distance_to_yd(m.get("CarrySide")),
-            "total_side_yd": distance_to_yd(m.get("TotalSide")),
+            # One unit decision per shot, taken from its carry: side values are
+            # too small for their own magnitude to reveal metres vs millimetres.
+            "carry_yd": _to_yd(m["Carry"]),
+            "total_yd": _to_yd(m.get("Total")),
+            "carry_side_yd": _to_yd(m.get("CarrySide")),
+            "total_side_yd": _to_yd(m.get("TotalSide")),
             "club_speed_mph": _club_speed_mph(m.get("ClubSpeed")),
             "ball_speed_mph": _round(mps_to_mph(m["BallSpeed"]), 2) if m.get("BallSpeed") is not None else None,
             "spin_rate_rpm": _round(m.get("SpinRate"), 1),

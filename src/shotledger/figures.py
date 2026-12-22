@@ -1,5 +1,7 @@
 """Plotly figure builders for the web dashboard (plain JSON-able dicts)."""
 
+import math
+
 from .clubs import sort_clubs
 
 
@@ -21,10 +23,18 @@ def _scatter(x, y, **style):
 
 
 def _num(v):
+    """A plot-ready number, or None for anything that isn't finite.
+
+    Figures are embedded via Jinja `|tojson`, which would write NaN/Infinity
+    as bare tokens — valid JavaScript but invalid JSON, so they break the
+    moment a payload is parsed rather than evaluated. None becomes `null`,
+    which is also Plotly's documented way to leave a gap in a line.
+    """
     try:
-        return round(float(v), 2)
+        value = round(float(v), 2)
     except (TypeError, ValueError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def distance_box(shots) -> dict:
@@ -612,7 +622,7 @@ def rolling_spread(rolling_df) -> dict:
             continue
         traces.append({
             "type": "scatter", "mode": "lines", "name": club,
-            "x": list(range(len(g))), "y": list(g["spread_pct"]),
+            "x": list(range(len(g))), "y": list(map(_num, g["spread_pct"])),
             "hovertemplate": f"%{{y:.2f}}% of carry<extra>{club}</extra>",
         })
     layout = {"height": 380, "margin": {"l": 55, "r": 20, "t": 40, "b": 50},

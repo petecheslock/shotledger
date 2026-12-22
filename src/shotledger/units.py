@@ -15,13 +15,43 @@ def mps_to_mph(meters_per_second: float) -> float:
     return meters_per_second * MPS_TO_MPH
 
 
+# Above this, a raw distance can only be millimetres: no golf shot carries
+# 2000 metres, and 2000 mm is only 2.2 yd — far short of any full shot.
+_MM_THRESHOLD = 2000
+
+
 def distance_to_yd(value):
-    """Convert a TrackMan distance field (Carry/Total/CarrySide/TotalSide).
+    """Convert a TrackMan *carry-sized* distance field (Carry/Total).
 
     Newer TrackMan releases report these in millimetres; older ones in metres.
     A club shot is never under ~30 m or over ~500 m, so a magnitude check on
     the value reliably distinguishes the two units. None passes through.
+
+    **Do not use this for side values.** CarrySide/TotalSide are legitimately
+    a fraction of a metre, so their own magnitude cannot reveal the unit: a
+    1.5 m miss sent as 1500 mm would be read as 1500 metres. Use
+    `scale_for_carry()` to pick the unit once per shot from its carry, then
+    apply that to every distance on the shot.
     """
     if value is None:
         return None
-    return value * MM_TO_YD if abs(value) > 2000 else value * M_TO_YD
+    return value * MM_TO_YD if abs(value) > _MM_THRESHOLD else value * M_TO_YD
+
+
+def scale_for_carry(carry):
+    """Return a converter for every distance on a shot with this carry.
+
+    The shot's carry is the only field whose magnitude reliably reveals the
+    feed's unit, so it decides for the whole shot. The returned callable
+    converts metres-or-millimetres to yards consistently, which keeps a small
+    side value from being misread as a huge one. With no carry to judge, it
+    falls back to the per-value heuristic.
+    """
+    if carry is None:
+        return distance_to_yd
+    factor = MM_TO_YD if abs(carry) > _MM_THRESHOLD else M_TO_YD
+
+    def convert(value):
+        return None if value is None else value * factor
+
+    return convert

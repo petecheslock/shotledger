@@ -54,8 +54,15 @@ def club_stats(shots: pd.DataFrame) -> pd.DataFrame:
 
 
 def _trimmed_mean(values, proportion: float) -> float:
-    """Mean of the middle (1 - 2*proportion) of the distribution."""
-    arr = np.sort(np.asarray(values, dtype=float))
+    """Mean of the middle (1 - 2*proportion) of the distribution.
+
+    Missing values are dropped before trimming. `np.sort` sorts NaN to the
+    end, so leaving them in would make the trim asymmetric — it would discard
+    a real low value while the NaN survived at the top — and the result would
+    be biased upward rather than merely noisy.
+    """
+    arr = np.asarray(values, dtype=float)
+    arr = np.sort(arr[~np.isnan(arr)])
     if arr.size == 0:
         return float("nan")
     k = int(np.floor(arr.size * proportion))

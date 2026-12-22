@@ -310,9 +310,15 @@ def _verdict(early, late) -> str:
 
 
 def _r(values):
+    """Round to 2dp, mapping anything non-finite to None.
+
+    Infinity is as unserializable as NaN once these numbers reach a figure
+    dict or a JSON payload (a zero rolling carry makes `spread_pct` infinite),
+    so both collapse to None rather than only NaN.
+    """
     values = np.asarray(values, dtype=float)
     result = np.round(values, 2)
     if result.ndim == 0:
         value = float(result)
-        return None if np.isnan(value) else value
-    return [None if np.isnan(v) else v for v in result]
+        return value if np.isfinite(value) else None
+    return [float(v) if np.isfinite(v) else None for v in result]

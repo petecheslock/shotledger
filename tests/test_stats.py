@@ -59,16 +59,32 @@ def test_club_stats_push_pull_split():
     assert (pw["left"], pw["right"]) == (1, 1)
 
 
-def test_club_stats_avg_side_ignores_a_shank():
+def test_club_stats_avg_side_cannot_trim_a_shank_below_five_shots():
+    """Named for what actually happens: with 3 shots nothing is trimmed.
+
+    k = floor(3 * 0.2) = 0, so the "trimmed" mean is the plain mean and a
+    single shank dominates it. Trimming only begins to bite at 5+ shots —
+    see `test_club_stats_avg_side_trims_a_shank_at_five_shots`.
+    """
     df = frames()
     shanked = pd.concat([df, pd.DataFrame([
         {"club": "PW", "session_date": "2026-12-01", "carry_yd": 40.0,
          "carry_side_yd": -60.0}])])
     pw = club_stats(shanked).set_index("club").loc["PW"]
     assert pw["shots"] == 3
-    # 3-shot trimmed mean has k=floor(0.6)=0, so it equals the plain mean;
-    # robustness kicks in from 5+ shots (see 10-club case above)
-    assert pw["avg_side"] == pytest.approx(-19.7)  # trimmed mean of [-60,-3,4]
+    assert pw["avg_side"] == pytest.approx(-19.7)  # plain mean of [-60,-3,4]
+
+
+def test_club_stats_avg_side_trims_a_shank_at_five_shots():
+    """The behaviour the old name promised, asserted where it is real."""
+    rows = [{"club": "PW", "session_date": "2026-12-01", "carry_yd": 110.0,
+             "carry_side_yd": s} for s in (-3.0, -1.0, 0.0, 4.0, -60.0)]
+    pw = club_stats(pd.DataFrame(rows)).set_index("club").loc["PW"]
+    assert pw["shots"] == 5
+    # k = floor(5 * 0.2) = 1, so the -60 shank and the +4 are both trimmed
+    assert pw["avg_side"] == pytest.approx(-1.3, abs=0.05)
+    # and the untrimmed mean would have been far worse
+    assert pw["avg_side"] > -5.0
 
 
 def test_club_stats_sorted_longest_first():
@@ -97,3 +113,24 @@ def test_club_history_longest_first_chronological_within_club():
     assert list(hist["club"]) == ["7 Iron", "7 Iron", "PW", "PW"]
     seven = hist[hist["club"] == "7 Iron"]["session_date"].tolist()
     assert seven == sorted(seven)
+
+
+def test_trimmed_mean_ignores_missing_values():
+    """NaN must not shift the trim window.
+
+    np.sort puts NaN last, so an unfiltered NaN makes the trim asymmetric:
+    it eats a real low value while the NaN itself survives at the top end.
+    """
+    from shotledger.stats import _trimmed_mean
+
+    clean = _trimmed_mean([1.0, 2.0, 3.0, 5.0], 0.2)
+    with_nan = _trimmed_mean([1.0, 2.0, 3.0, float("nan"), 5.0], 0.2)
+    assert with_nan == pytest.approx(clean)
+
+
+def test_trimmed_mean_all_missing_is_nan():
+    import math
+
+    from shotledger.stats import _trimmed_mean
+
+    assert math.isnan(_trimmed_mean([float("nan")] * 3, 0.2))
