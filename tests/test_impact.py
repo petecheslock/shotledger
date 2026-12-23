@@ -1,9 +1,6 @@
 import json
 import math
 import re
-import shutil
-import subprocess
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -12,9 +9,8 @@ from fastapi.testclient import TestClient
 from raw_archive import skip_without_archive
 from shotledger.api import create_app
 from shotledger.clubs import club_family, sort_clubs
-from shotledger.impact import (CENTRE_RADIUS_MM, FACE_SHAPES, MIN_DENSITY_POINTS,
-                               build_impact_view, density_grid, face_geometry,
-                               face_outline, impact_pair_mm)
+from shotledger.impact import (CENTRE_RADIUS_MM, GRID_EXTENT_MM, GRID_STEP_MM,
+                               build_impact_view, impact_pair_mm)
 from shotledger.store import Store
 
 
@@ -25,16 +21,6 @@ def row(shot_id, offset=0.0, height=0.0, club="7 Iron", date="2026-12-01"):
         "impact_offset": offset, "impact_height": height, "carry_yd": 150.0,
         "club_speed_mph": 80.0,
     }
-
-
-def scattered(n, club="7 Iron"):
-    """n valid points spread evenly on a ring — enough for a density grid."""
-    rows = []
-    for i in range(n):
-        angle = 2 * math.pi * i / n
-        rows.append(row(f"s{i}", 0.008 * math.cos(angle), 0.008 * math.sin(angle),
-                        club=club))
-    return rows
 
 
 def test_metres_to_mm_zero_centre_and_signs_are_preserved():
@@ -61,6 +47,7 @@ def test_invalid_or_incomplete_pairs_have_no_dot_and_are_counted_once(offset, he
     ]))
     summary = result["summary"]
     assert summary["shots"] == 2          # the original shot stays in scope
+    assert summary["missing_impact"] == 1  # and is reported exactly once
     assert summary["all_strikes"] == 1    # but never double-counted as a strike
     assert summary["strikes"] == 1
     assert summary["median_offset_mm"] == pytest.approx(3.0)
@@ -101,101 +88,15 @@ def test_point_radial_mm_and_summary_medians_use_the_active_mode():
     assert all_mode["summary"]["mean_radial_mm"] == pytest.approx(15.0)
 
 
-def test_empty_and_sparse_states_are_json_safe_and_density_gated():
+def test_empty_view_is_json_safe_and_ships_the_neutral_grid():
     empty = build_impact_view(pd.DataFrame())
     assert empty["summary"]["shots"] == 0
     assert empty["summary"]["mean_radial_mm"] is None
-    assert empty["density"] is None
-    assert empty["density_status"] == "empty"
-
-    one = build_impact_view(pd.DataFrame([row("one")]))
-    assert one["density"] is None
-    assert one["density_status"] == "sparse"
-
-    just_below = build_impact_view(pd.DataFrame(scattered(MIN_DENSITY_POINTS - 1)))
-    assert just_below["density"] is None
-    assert just_below["density_status"] == "sparse"
-
-    ready = build_impact_view(pd.DataFrame(scattered(MIN_DENSITY_POINTS)))
-    assert ready["density"] is not None
-    assert ready["density_status"] == "gated"
-    assert "shot_list" not in ready
-    json.dumps(ready, allow_nan=False)
-
-
-def _cell_finder(density):
-    """Read the grid value covering an (x, y) point in millimetres."""
-    def cell_value(values, x_mm, y_mm):
-        col = int((x_mm - density["left_mm"]) / density["cell_mm"])
-        row = int((density["top_mm"] - y_mm) / density["cell_mm"])
-        return values[row * density["cols"] + col]
-    return cell_value
-
-
-def test_density_grid_is_smoothed_face_clipped_and_normalised():
-    result = build_impact_view(pd.DataFrame(scattered(40)))
-    density = result["density"]
-    cell_value = _cell_finder(density)
-    face = result["face"]
-    assert face["family"] == "iron"
-    assert density["left_mm"] == pytest.approx(-face["width_mm"] / 2)
-    assert density["top_mm"] == pytest.approx(face["top_mm"])
-    assert len(density["values"]) == density["cols"] * density["rows"]
-    assert max(density["values"]) == pytest.approx(1.0)
-    assert min(density["values"]) >= 0.0
-
-    # Rows whose centres fall below the rising leading edge are exactly zero:
-    # the heat cannot bleed off the club face…
-    assert cell_value(density["values"], -30.0, -15.0) == 0.0
-    assert cell_value(density["values"], 0.0, -13.0) == 0.0
-    # …and the mean of the field sits inside the face (points on an 8 mm ring).
-    assert cell_value(density["values"], 0.0, 0.0) > 0.0
-    # Smoothing pushes mass upward too, up to the crown (but never past it).
-    assert cell_value(density["values"], 0.0, 9.0) > 0.0
-    # Gaussian smoothing spreads a single-point spike past its own cell.
-    seven = face_geometry("7 Iron")
-    single = density_grid([{"offset_mm": 0.0, "height_mm": 0.0, "radial_mm": 0.0}]
-                          * MIN_DENSITY_POINTS, seven)
-    single_cell = _cell_finder(single)
-    centre = single_cell(single["values"], 0.0, 0.0)
-    neighbour = single_cell(single["values"], 4.0, 0.0)
-    assert centre > 0 and neighbour > 0
-
-
-def test_density_floors_the_far_gaussian_tail_so_the_metal_shows_through():
-    # A tight cluster must leave the far corners of the face completely
-    # unpainted (exactly 0), not a pale tail the heat map would draw as a
-    # near-background wash over the club-face art.
-    points = [{"offset_mm": 0.0, "height_mm": 0.0, "radial_mm": 0.0},
-              {"offset_mm": 2.0, "height_mm": 1.0, "radial_mm": 2.2},
-              {"offset_mm": -2.0, "height_mm": -1.0, "radial_mm": 2.2}]
-    points = (points * 6)[:18]
-    seven = face_geometry("7 Iron")
-    grid = density_grid(points, seven)
-    find = _cell_finder(grid)
-    assert find(grid["values"], 0.0, 0.0) == pytest.approx(1.0)
-    # Toe and heel extremes: no trace of the tail.
-    assert find(grid["values"], 34.0, 2.0) == 0.0
-    assert find(grid["values"], -34.0, 2.0) == 0.0
-    # And every non-zero value is bright enough to read on the metal.
-    assert all(v == 0.0 or v >= 0.04 for v in grid["values"])
-
-
-def test_density_ignores_non_centre_points_and_sums_are_conserved():
-    # 20 centre strikes + 20 strikes far outside the face: the grid is built
-    # from centre strikes only, so it is identical to the centre-only input.
-    centre_rows = scattered(20)
-    far_rows = [row(f"f{i}", 0.035, 0.0) for i in range(20)]
-    with_far = build_impact_view(pd.DataFrame(centre_rows + far_rows))
-    centre_only = build_impact_view(pd.DataFrame(centre_rows))
-    assert with_far["density"]["values"] == centre_only["density"]["values"]
-    assert with_far["density"]["points"] == 20
-    # Total smoothed mass is conserved (Gaussian kernel sums to 1 away from
-    # the clip; all points here sit well inside the face).
-    cell_area = with_far["density"]["cell_mm"] ** 2
-    total = sum(with_far["density"]["values"]) * cell_area
-    peak_per_mm2 = max(with_far["density"]["values"]) / cell_area
-    assert total > 0 and peak_per_mm2 > 0
+    assert empty["view"] == "face_grid"
+    assert empty["grid"] == {"extent_mm": GRID_EXTENT_MM, "step_mm": GRID_STEP_MM}
+    assert "density" not in empty and "face" not in empty
+    assert "shot_list" not in empty
+    json.dumps(empty, allow_nan=False)
 
 
 def test_mean_and_median_agree_on_symmetric_pairs():
@@ -212,45 +113,8 @@ def test_mean_and_median_agree_on_symmetric_pairs():
     ("7 Iron", "iron"), ("50 Wedge", "wedge"),
     ("Putter", None), ("Unknown", None), ("Mystery Club", None),
 ])
-def test_generic_face_family_selection(name, family):
+def test_family_selection(name, family):
     assert club_family(name) == family
-
-
-def test_face_geometry_is_representative_and_centred_on_the_cg():
-    # Every family: a wide face shape; TrackMan's zero (the CG) sits low in
-    # the face, so more face is drawn above zero than below.
-    for shape in FACE_SHAPES.values():
-        assert shape["width_mm"] > shape["height_mm"] > 0
-    iron = face_geometry("7 Iron")
-    driver = face_geometry("Driver")
-    assert (iron["family"], driver["family"]) == ("iron", "driver")
-    assert iron["top_mm"] == 12.0 and iron["bottom_mm"] == -16.0
-    assert iron["top_mm"] < -iron["bottom_mm"]
-    outline = face_outline(iron)
-    xs = [x for x, _ in outline]
-    ys = [y for _, y in outline]
-    assert min(xs) == pytest.approx(-36.0) and max(xs) == pytest.approx(36.0)
-    assert min(ys) >= iron["bottom_mm"]
-    # Iron top line tilts UP toward the toe; the heel corner sits at top_mm.
-    assert iron["top_at"](1) > iron["top_at"](0) == iron["top_mm"]
-    # Wood crown: rounded heel shoulder, apex near the heel third, then a
-    # sweeping drop to the lower toe shoulder.
-    driver_c = FACE_SHAPES["driver"]["crown_c"]
-    assert driver["top_at"](0.0) == driver["top_mm"] - driver_c
-    assert driver["top_at"](1 / 3) == pytest.approx(driver["top_mm"])
-    assert driver["top_at"](1.0) == pytest.approx(driver["top_mm"] - driver_c)
-    assert driver["top_at"](0.8) < driver["top_at"](1 / 3)
-    # Iron toe corner rises above the heel corner.
-    assert iron["hosel"] and driver["hosel"]
-    # Woods: the toe nose rises well above the heel bottom (a swept leading
-    # edge).  Irons keep a square heel corner at the sole.
-    assert driver["bottom_at"](1.0) > driver["bottom_mm"]
-    assert iron["bottom_at"](0.0) == iron["bottom_mm"]
-    assert iron["bottom_at"](1.0) > iron["bottom_mm"]
-    # No family (putter/unknown): a neutral square fallback, still finite.
-    fallback = face_geometry("Putter")
-    assert fallback["family"] is None
-    assert fallback["top_mm"] == -fallback["bottom_mm"]
 
 
 def test_club_selector_uses_canonical_order_and_keeps_all_points():
@@ -269,8 +133,6 @@ def test_club_selector_uses_canonical_order_and_keeps_all_points():
     assert len(result["points"]) == 201
     assert "shot_list" not in result
     assert result["summary"]["all_strikes"] == 201
-    # All points at (0, 0): density is ready for 201 points.
-    assert result["density_status"] == "gated"
 
 
 @pytest.fixture
@@ -299,6 +161,7 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
     latest = impact_client.get("/api/impact?scope=latest&club=7%20Iron").json()
     assert latest["summary"] == {
         "shots": 2, "strikes": 1, "centre_strikes": 1, "all_strikes": 1,
+        "missing_impact": 1,
         "sessions": 1, "date_from": "2026-12-01", "date_to": "2026-12-01",
         "median_offset_mm": -2.0, "median_height_mm": 3.0,
         "mean_radial_mm": pytest.approx(math.hypot(2.0, 3.0)),
@@ -320,16 +183,16 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
     assert page.context["result"] == impact_client.get("/api/impact?club=7%20Iron").json()
     assert 'href="/impact"' in page.text
     assert 'id="impact-canvas"' in page.text and 'role="img"' in page.text
-    assert "Representative" in page.text and "face" in page.text
-    assert "blue" in page.text.lower() and "red" in page.text.lower()
-    assert "visually gated" in page.text  # density release flag stays visible
+    assert "coordinate field" in page.text and "not</b> your club" in page.text
+    assert "visually gated" not in page.text      # density release is gone
+    assert "Representative" not in page.text      # so is the invented face outline
     assert 'id="impact-toggles"' in page.text
-    assert "Raw dots" in page.text and "Density" in page.text
+    assert "Centre strikes" in page.text and "All shots" in page.text
     assert 'id="impact-summary-table"' not in page.text
     assert "new-missing" not in page.text
     assert not re.search(r"[:\[,\s](?:NaN|-?Infinity)[,\]\}\s]", page.text)
     assert impact_client.get("/static/impact.js").status_code == 200
-    assert impact_client.get("/static/club-faces.js").status_code == 404
+    assert impact_client.get("/static/faces/iron.png").status_code == 404
 
     schema = impact_client.get("/api/openapi.json").json()
     params = schema["paths"]["/api/impact"]["get"]["parameters"]
@@ -381,7 +244,7 @@ def test_no_centre_strikes_page_offers_the_all_context(tmp_path):
 # ---------------------------------------------------------------------------
 
 @skip_without_archive()
-def test_raw_archive_seven_iron_density_and_page(archived_store, tmp_path):
+def test_raw_archive_seven_iron_strikes_and_page(archived_store, tmp_path):
     store = archived_store(data_dir=tmp_path)
     client = TestClient(create_app(tmp_path))
 
@@ -389,128 +252,27 @@ def test_raw_archive_seven_iron_density_and_page(archived_store, tmp_path):
     # The archive holds 92 usable 7 Iron impact points; 82 are centre strikes.
     assert result["summary"]["centre_strikes"] == 82
     assert result["summary"]["all_strikes"] == 92
-    assert result["density_status"] == "gated"
-    assert result["face"]["family"] == "iron"
-    density = result["density"]
-    assert density["points"] == 82
-    assert len(density["values"]) == density["cols"] * density["rows"]
-    assert max(density["values"]) == pytest.approx(1.0)
-    # Every archive centre strike lies inside the representative face, so the
-    # face-clipped grid still carries mass where contact concentrates.
-    cell_value = _cell_finder(density)
-    assert cell_value(density["values"], 0.0, 0.0) > 0
-    # Rows below the rising leading edge are zero: heat is clipped to the face.
-    assert cell_value(density["values"], 0.0, -13.0) == 0.0
+    assert result["family"] == "iron"
+    assert result["view"] == "face_grid"
+    assert len(result["points"]) == 92
+    assert all(p["offset_mm"] is not None for p in result["points"])
 
     page = client.get("/impact?club=7%20Iron")
     assert page.status_code == 200
-    assert "visually gated" in page.text
     assert "<h2>Strike summary</h2>" not in page.text   # the table release is gone
     assert "<table" not in page.text.split("<main>")[1].split("</main>")[0]
     assert 'id="impact-summary-table"' not in page.text
-    # Median stats render from the same payload the density ships with.
+    # Median stats render from the same payload the dots ship with.
     assert page.context["result"]["summary"]["median_offset_mm"] is not None
 
-    # Sparse clubs must not ship a density: 5 Wood has 3 centre strikes.
+    # Sparse clubs simply have few dots — no gate, no explanation panel.
     sparse = client.get("/api/impact?club=5%20Wood").json()
     assert sparse["summary"]["centre_strikes"] == 3
-    assert sparse["density"] is None
-    assert sparse["density_status"] == "sparse"
     sparse_page = client.get("/impact?club=5%20Wood")
-    assert "Too few centre strikes" in sparse_page.text
+    assert sparse_page.status_code == 200
 
-    # All-shots context mode keeps the same density grid (centre-based) and a
-    # larger strike set; the page never needs a second fetch to switch dots.
+    # All-shots mode widens the dot set client-side from the same payload;
+    # the page never needs a second fetch to switch dots.
     all_mode = client.get("/api/impact?club=7%20Iron&mode=all").json()
     assert all_mode["summary"]["strikes"] == 92
-    assert all_mode["density"] == density
-
-
-@pytest.mark.skipif(shutil.which("node") is None,
-                    reason="node is not installed; JS gates run where it exists")
-def test_impact_js_parses_and_headless_harness_passes():
-    """Release gate for the density renderer without a browser.
-
-    `node --check` proves the shipped asset parses; the harness stubs the
-    canvas/DOM and exercises density painting, ramp, hit-testing and toggles.
-    It is not a visual or accessibility test — the density release stays
-    marked visually gated for what a headless stub cannot see.
-    """
-    import shotledger
-
-    static = Path(shotledger.__file__).parent / "web" / "static" / "impact.js"
-    harness = Path(__file__).parent / "js" / "impact_harness.mjs"
-    assert static.exists() and harness.exists()
-    syntax = subprocess.run(["node", "--check", str(static)],
-                            capture_output=True, text=True)
-    assert syntax.returncode == 0, syntax.stderr
-    run = subprocess.run(["node", str(harness), str(static)],
-                         capture_output=True, text=True)
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert "HARNESS PASSED" in run.stdout
-    # Every harness check ran; none reported ok: false-style failures.
-    assert "FAIL" not in run.stdout
-
-
-# --- raster face art ---------------------------------------------------------
-
-def test_faceart_assets_render_and_match_geometry(tmp_path):
-    """The four family images exist, are real PNGs, and their sidecar
-    geometry equals the live face geometry they must be drawn under."""
-    from PIL import Image
-
-    from shotledger.faceart import FAMILIES, PPM, ensure_assets
-
-    assets = ensure_assets(tmp_path)
-    assert sorted(assets) == sorted(FAMILIES)
-    for family in FAMILIES:
-        png = tmp_path / "faces" / f"{family}.png"
-        assert png.exists()
-        with Image.open(png) as img:
-            assert img.format == "PNG"
-            club = {"driver": "Driver", "fairway": "3 Wood",
-                    "iron": "7 Iron", "wedge": "50 Wedge"}[family]
-            f = face_geometry(club)
-            # Canvas covers the face plus the margin, at the shipped ppm.
-            assert img.width == round((f["width_mm"] + 32) * PPM)
-            assert img.height == round((f["top_mm"] - f["bottom_mm"] + 32) * PPM)
-        assert assets[family]["ppm"] == PPM
-        assert assets[family]["matches_geometry"] is True
-    # Second call is a no-op (sidecars match): no exception, same result.
-    assert ensure_assets(tmp_path) == assets
-
-
-def test_impact_payload_ships_face_art(tmp_path):
-    """Once art is registered, each family's payload carries the descriptor
-    that matches its face; clubs without an image (fallback) carry None."""
-    from shotledger.faceart import ensure_assets
-    from shotledger.impact import _FACE_ART, register_face_art
-
-    saved = dict(_FACE_ART)
-    register_face_art(ensure_assets(tmp_path))
-    try:
-        for club, family in [("Driver", "driver"), ("7 Iron", "iron")]:
-            view = build_impact_view(pd.DataFrame([row("s1", club=club)]), club)
-            art = view["face"]["art"]
-            assert art and art["file"] == f"/static/faces/{family}.png"
-            assert art["margin_mm"] == 16.0
-        view = build_impact_view(pd.DataFrame([row("s1", club="Putter")]), "Putter")
-        assert view["face"]["art"] is None
-    finally:
-        register_face_art(saved)
-
-
-def test_served_impact_page_uses_face_art(tmp_path):
-    """The live page's payload ships art and the PNG is served from /static."""
-    store = Store(tmp_path / "shotledger.db")
-    store.upsert_report("r1", session_date="2026-12-01")
-    shots = [row(f"s{i}", offset=(i % 5) - 2, height=(i % 3) - 1, club="7 Iron")
-             for i in range(14)]
-    store.append_shots(shots)
-    client = TestClient(create_app(tmp_path))
-    payload = client.get("/api/impact?club=7 Iron").json()
-    art = payload["face"]["art"]
-    assert art and art["file"].startswith("/static/faces/")
-    got = client.get(art["file"])
-    assert got.status_code == 200
-    assert got.headers["content-type"].startswith("image/png")
+    assert all_mode["points"] == result["points"]

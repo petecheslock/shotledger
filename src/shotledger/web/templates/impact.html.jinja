@@ -53,28 +53,17 @@
 
 <div class="panel">
   <div class="toolbar" id="impact-toggles">
-    <button type="button" data-toggle="density"
-      {% if result.density_status != 'gated' %}disabled{% endif %}
-      title="{% if result.density_status == 'gated' %}Face density from centre strikes{% else %}Needs at least {{ result.min_density_points }} centre strikes{% endif %}">Density</button>
-    <button type="button" data-toggle="dots">Raw dots</button>
-    <button type="button" data-toggle="mode">{{ 'All shots context' if result.mode == 'centre' else 'Centre strikes only' }}</button>
+    <button type="button" data-toggle="centre" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</button>
+    <button type="button" data-toggle="all" class="{{ 'active' if result.mode == 'all' }}">All shots</button>
   </div>
   <canvas id="impact-canvas" width="640" height="440" role="img"
-          aria-label="Strike density heat map on a representative {{ result.face.family or 'club' }} face for {{ result.club }}: blue where hits are rare, red where they are most frequent. Heel is left, toe is right, high is up, low is down. The face is a typical {{ result.face.width_mm | int }} by {{ result.face.height_mm | int }} millimetre {{ result.face.family or 'club' }} face, not your specific club. The solid circle marks {{ result.centre_radius_mm | int }} mm from face centre. The summary cards above give median offset, median height and mean miss distance."></canvas>
-  <p class="muted" id="impact-density-note" hidden>
-    Density is smoothed over a {{ (result.density.cell_mm if result.density else 2) | int }} mm grid
-    and clipped to the face: blue marks where hits are rare, red where they are most frequent.
-    It is visually gated: browser and accessibility release checks
-    could not be completed here.
-  </p>
+          aria-label="Strike dots on a neutral {{ result.grid.extent_mm | int }} millimetre coordinate grid for {{ result.club }}. Heel is left, toe is right, high is up, low is down. The solid circle marks {{ result.centre_radius_mm | int }} mm from face centre. Solid dots are centre strikes, faded dots are further misses. The summary cards above give median offset, median height and mean miss distance."></canvas>
   <p class="muted">
-    <b>Representative {{ result.face.family or 'club' }} face:</b> about
-    {{ result.face.width_mm | int }} × {{ result.face.height_mm | int }} mm — the right shape for the
-    family, not your club's exact outline. Strikes outside the face are drawn as faded dots.
-    Blue is rare, red is frequent.
-    {% if result.density_status == 'sparse' %}
-      Too few centre strikes for a density to mean anything, so raw dots are shown.
-    {% endif %}
+    A neutral {{ result.grid.extent_mm | int }} mm coordinate field — one grid line every
+    {{ result.grid.step_mm | int }} mm from face centre. This is <b>not</b> your club's face
+    outline; it is a measurement grid, so heel stays left, toe right and high stays up.
+    Solid dots are within {{ result.centre_radius_mm | int }} mm of centre, faded dots are
+    further misses.
     {% if result.mode == 'all' and result.summary.centre_strikes %}
       {{ result.summary.centre_strikes }} of these {{ result.summary.all_strikes }} strikes are centre strikes.
     {% endif %}

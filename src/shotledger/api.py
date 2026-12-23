@@ -50,16 +50,6 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     static_dir = Path(__file__).parent / "web" / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-    # Raster club-face art for the impact view: rendered once here (fast,
-    # ~1 s) and served from /static/faces/.  A read-only install simply
-    # keeps the vector face, so this must never take the app down.
-    try:
-        from .faceart import ensure_assets
-        from .impact import register_face_art
-        register_face_art(ensure_assets(static_dir))
-    except Exception:  # pragma: no cover - presentation only
-        pass
-
     @app.get("/api/version")
     def api_version():
         from .build_info import version_info
@@ -132,11 +122,10 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         mode: str = Query(default="centre",
                           description="centre strikes (default) or all shots"),
     ):
-        """Club-face strike view: points, density grid and summary statistics.
+        """Club-face strike view: raw dots on a neutral grid plus summary statistics.
 
         The optional club is an exact filter, matching the other shot APIs.
-        ``mode=centre|all`` selects the primary strike set; the density grid
-        is always computed from the club's centre strikes.
+        ``mode=centre|all`` selects the primary strike set.
         """
         from .impact import MODES, build_impact_view
 
