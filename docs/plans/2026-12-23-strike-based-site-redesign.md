@@ -1,7 +1,19 @@
 # Strike-based site redesign
 
 Date: 2026-12-23  
-Status: proposed, not implemented
+Status: implemented 2026-12-23 (see below) — original proposal kept as written
+
+## Implementation status (2026-12-23)
+
+Implemented: primary views reduced to Dispersion, Impact (Clubface) and the
+gapping lanes, with gapping merged into the Overview behind one shared
+All shots / Centre strikes toggle; audit-era language removed from primary
+screens; the generic club-head outline and raster face art were deleted
+(impact is now a neutral millimetre grid); Trends and its period-comparison
+machinery were removed as statistically underpowered; density remains
+unreleased and its dead server-side grid was deleted with the outline.
+Not done: a centre-strike radius control (still the fixed 16 mm default)
+and per-club face-density rendering.
 
 ## Problem
 

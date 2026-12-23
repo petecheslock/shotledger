@@ -2,7 +2,7 @@
 
 Personal golf shot database: scrape TrackMan report URLs into a growing local SQLite
 database of your shots, with a web dashboard for distance / dispersion stats,
-charts, CSVs, and shot cleanup — including trends across all your range sessions.
+charts, CSVs, and shot cleanup — across all your range sessions or any date range.
 
 Two kinds of `web-dynamic-reports.trackmangolf.com` link work:
 
@@ -38,34 +38,29 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 
 - **Overview** — club stats (longest/middle/shortest, left/right bias, dispersion),
   per-club carry lanes with every finite shot, Typical carry and p20–p80 bands
-  when supported by the sample, plus a TrackMan-style dispersion map: shots on a 25-yd sample fairway
-  with centerline, per club or all clubs with 1σ/2σ per-axis spread ellipses and gapping
+  when supported by the sample, the **gapping lanes** (below), plus a TrackMan-style
+  dispersion map: shots on a 25-yd sample fairway with centerline, per club or all
+  clubs with 1σ/2σ per-axis spread ellipses and gapping
   bands; scope switch: all / latest sessions, or any start → finish date range
   with one-click last 1/3/6/12-month presets
-- **Trends** — pooled shot-level rolling spread on a calendar-date axis, with
-  warm-up/missing-value gaps and breaks after absences over 30 days. Explicit,
-  disjoint date ranges can be compared per club using the same carry, side,
-  raw/robust σ and rolling metrics (rolling spread in both yards and % of carry), with shot counts, finite metric counts and distinct
-  practice dates on both sides. Changes are observations, not improvement or
-  confidence verdicts.
 - **Dispersion** — your **aim window** per club (the yard box you actually cover,
   bounded by your measured left/right/short/long extremes), the 1σ/2σ ellipses
   overlaid on the landing pattern, and raw-vs-robust static spread summaries.
-  Time-series readings live on Trends.
-- **Impact** — raw club-face impact dots for one club, with exact filtered,
-  usable and excluded-impact counts, strike summaries and a semantic shot list.
-  TrackMan metres are converted to millimetres; positive offset is toe, negative
-  heel, positive height is high and negative low. A neutral 10 mm coordinate grid
-  keeps heel left/toe right and high at the top without inventing a club-head
-  outline. Select a dot for shot details. Density/heatmap rendering is not
-  released until browser and accessibility checks can be completed.
-- **Gapping** — one question: *what does good contact normally produce with
-  each club?* One lane per club, longest to shortest, showing the centre-strike
-  median carry, the middle of the results (p20–p80), a faint all-shot median
-  reference, and the signed gap to the adjacent club above. A simple
-  All shots / Centre strikes toggle switches the data; centre strike is impact
-  within 16 mm of face centre. A club selector narrows the view to one lane
-  (default: all clubs); clicking a lane opens its shots in the shot panel.
+  An All shots / Centre strikes toggle re-computes the whole page on
+  centre strikes only, with an all-shots comparison for one club.
+- **Impact** — raw club-face strike dots for one club. TrackMan metres are
+  converted to millimetres; positive offset is toe, negative heel, positive
+  height is high and negative low. The dots sit on a neutral 10 mm coordinate
+  grid that keeps heel left/toe right and high at the top without inventing a
+  club-head outline. Strike summaries (median offset/height, mean miss) come
+  with every view; select a dot for shot details.
+- **Gapping (on the Overview)** — one question: *what does good contact normally
+  produce with each club?* One lane per club, longest to shortest, showing the
+  centre-strike median carry, the middle of the results (p20–p80), a faint
+  all-shot median reference, and the signed gap to the adjacent club above.
+  The same All shots / Centre strikes toggle switches the data; centre strike is
+  impact within 16 mm of face centre. The page's club filter narrows the lanes
+  to one club; clicking a lane opens its shots in the shot panel.
 - **Shots** — filterable, sortable shot table + CSV export
 - **Links** — every share URL you've scraped, when you first got it, whether it still
   opens, and what's archived locally; **Check links** re-opens them all, and the table
@@ -87,13 +82,7 @@ club from that table keeps the same date selection.
 The same parameters are documented
 in OpenAPI at `/api/openapi.json`.
 
-`GET /api/trends` returns the pooled rolling rows and per-club descriptive
-summary used by `/trends`. With `period_a_from`, `period_a_to`, `period_b_from`
-and `period_b_to`, it also returns the aligned comparison for two disjoint
-inclusive ISO ranges; the rolling view itself continues to use the shared
-scope/date filters.
-
-`GET /api/gapping` returns the same club-lane view used by `/gapping`. Besides
+`GET /api/gapping` returns the club-lane view rendered on the Overview. Besides
 the shared scope/date parameters it accepts `mode=centre|all` (default
 `centre`) and, on this endpoint only, `club` filters the view to a single lane;
 the adjacent-gap context always comes from the full-bag club order. A centre
@@ -101,20 +90,22 @@ strike is a finite impact pair with
 `hypot(impact_offset_m, impact_height_m) <= 16 mm` (boundary inclusive);
 a missing impact pair is simply not a centre strike. Lane stats are the median
 and p20–p80 of the finite carries (centre strikes, or every shot in `all`
-mode); the signed gap is the difference of adjacent lane medians in the
-longest-to-shortest order, never bridged across a club with no shots. Hidden
+mode); a club gets a lane only when the selected mode has finite carries, so
+gaps are never bridged across a club with nothing to measure. Hidden
 shots stay excluded like everywhere else. These are fitting observations, not
 automatic loft-change prescriptions.
 
-`GET /api/impact` returns the raw impact payload used by `/impact`, including
-`points`, `shot_list`, `counts`, `summary`, `date_range`, `family` and the exact
-coordinate `orientation`. It accepts the same `scope`, `club`, inclusive `from`/
-`to`, and legacy `since` filters as `/api/shots`. Stored `impact_offset` and
-`impact_height` remain in metres in the database; API display fields ending in
-`_mm` are stored metres multiplied by 1000. A row with either coordinate missing,
-non-numeric, NaN or infinite stays in `filtered` but is excluded from `usable`
-and reported in `excluded`. The semantic list is capped at 200 rows while all
-aggregate counts remain exact. No KDE/density values are shipped in this release.
+`GET /api/impact` returns the raw strike payload used by `/impact`: `points`
+(one per shot with a usable impact pair, in millimetres), `summary` (exact
+strike, centre-strike and missing-impact counts plus medians), `grid`,
+`family`, `mode` and the exact coordinate `orientation`. It accepts the same
+`scope`, `club`, inclusive `from`/`to`, and legacy `since` filters as
+`/api/shots`. Stored `impact_offset` and `impact_height` remain in metres in
+the database; API display fields ending in `_mm` are stored metres multiplied
+by 1000. A row with either coordinate missing, non-numeric, NaN or infinite
+keeps its shot in scope but contributes no dot, and is counted in
+`summary.missing_impact`. Mode switching and dot hit-testing are client-side
+over the one payload.
 
 ### Club order
 
