@@ -99,11 +99,16 @@ def build_gapping_view(shots, mode: str = DEFAULT_MODE,
 
     # Group finite carries per club, tagging centre strikes and keeping the
     # (report_id, shot_id) pairs so a lane can open its shots in the panel.
+    # Rows whose stored club is empty, NaN or unhashable are not a club:
+    # they have no lane and drop out.
     clubs: dict[str, list[dict]] = {}
     shot_ids: dict[str, list[dict]] = {}
     if not shots.empty:
         for row in shots.to_dict(orient="records"):
-            club = canonical_club(row.get("club"))
+            try:
+                club = canonical_club(row.get("club"))
+            except TypeError:
+                continue
             carry = _number(row.get("carry_yd"))
             if club is None or carry is None:
                 continue
@@ -117,8 +122,14 @@ def build_gapping_view(shots, mode: str = DEFAULT_MODE,
         ids.sort(key=lambda s: (s["shot_id"], s["report_id"]))
 
     # Lane stats are always computed over the full bag so the faint
-    # all-shot reference and gap context stay complete; selection trims the view.
-    full = sort_clubs(clubs)
+    # all-shot reference and gap context stay complete; selection trims the
+    # view.  A lane is drawn only where the selected mode has finite carries:
+    # a club whose contact never lands inside the centre radius has no
+    # centre-strike lane (its all-shot reference stays in the lane data).
+    def _has_lane(club):
+        rows = clubs[club]
+        return any(r["centre"] for r in rows) if mode == "centre" else True
+    full = sort_clubs(c for c in clubs if _has_lane(c))
     order = [c for c in full if selected is None or c == selected]
     stats = {}
     for club in clubs:

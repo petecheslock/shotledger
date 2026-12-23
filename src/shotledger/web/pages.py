@@ -124,9 +124,23 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
 
     @app.get("/", response_class=HTMLResponse)
     def overview(request: Request):
+        from ..gapping import MODES as GAP_MODES
+        from ..gapping import build_gapping_view
         shots = load_shots_fn(request)
         if shots.empty and store_fn().list_reports().empty:
             return templates.TemplateResponse(request, "empty.html.jinja", {"active": ""})
+        # The gapping lanes follow the All shots / Centre strikes toggle; the
+        # club filter narrows the lane view, never the gap context, which
+        # build_gapping_view keeps from the full bag in scope.
+        mode = request.query_params.get("mode", "centre")
+        if mode not in GAP_MODES:
+            raise HTTPException(400, f"mode must be one of {GAP_MODES}")
+        scope, since, date_from, date_to, _club = _scope_params(request)
+        scoped = store_fn().load_shots(scope=scope, since=since,
+                                       date_from=date_from, date_to=date_to,
+                                       club=None)
+        gapping = build_gapping_view(scoped, mode=mode,
+                                     selected_club=request.query_params.get("club"))
         stats = club_stats(shots)
         headline = {
             "shots": int(shots["carry_yd"].size),
@@ -138,10 +152,12 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         return templates.TemplateResponse(request, "overview.html.jinja", {
             "headline": headline,
             "club_query": urlencode([(k, request.query_params[k]) for k in
-                                    ("scope", "from", "to", "since") if request.query_params.get(k)]),
+                                    ("scope", "from", "to", "since", "mode") if request.query_params.get(k)]),
             "stats": stats.to_dict(orient="records"),
             "distance_fig": figures.distance_box(shots) if stats["carry_shots"].any() else None,
             "fairway": _fairway(request, shots) if not shots.empty else None,
+            "gapping": gapping,
+            "mode": mode,
             **_date_params(request),
             "active": "overview",
         })
@@ -236,30 +252,6 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
         return {"checked": len(df),
                 "alive": int((df["link_status"] == "alive").sum()) if not df.empty else 0,
                 "expired": int((df["link_status"] == "expired").sum()) if not df.empty else 0}
-
-    @app.get("/gapping", response_class=HTMLResponse)
-    def gapping_page(request: Request):
-        from ..gapping import MODES, build_gapping_view
-        params = request.query_params
-        mode = params.get("mode", "centre")
-        if mode not in MODES:
-            raise HTTPException(400, f"mode must be one of {MODES}")
-        # The club filters the view to a single lane; it is applied by
-        # build_gapping_view (after full-bag gap context), not by the loader.
-        scope, since, date_from, date_to, _ = _scope_params(request)
-        scoped = store_fn().load_shots(scope=scope, since=since,
-                                       date_from=date_from, date_to=date_to,
-                                       club=None)
-        result = build_gapping_view(scoped, mode=mode,
-                                    selected_club=params.get("club"))
-        return templates.TemplateResponse(request, "gapping.html.jinja", {
-            "result": result,
-            "mode": mode,
-            "selected": result["selected_club"] or "",
-            "clubs": result["clubs"],
-            **_date_params(request),
-            "active": "gapping",
-        })
 
     @app.get("/dispersion", response_class=HTMLResponse)
     def dispersion_page(request: Request):

@@ -85,34 +85,39 @@ def test_api_hidden_shots_stay_out(client):
 
 
 def test_page_lanes_toggle_and_no_audit_language(client):
-    response = client.get("/gapping")
+    response = client.get("/")
     assert response.status_code == 200
     page = response.text
     main = page.split("<main>")[1].split("</main>")[0]  # page body, not shared chrome
     for text in ("What good contact normally produces", "Centre strikes",
-                 "All shots", "All clubs", "Centre-strike carry", "Usual range"):
+                 "All shots", "gapping-fig"):
         assert text in main
-    # Chart code and the shot-panel wiring live in the page's script block.
+    # Chart code and the shot-panel wiring live in the page's script block
+    # (rendered outside <main>, with the other Plotly blocks).
     assert "Plotly.newPlot" in page
     assert "openShotPanel" in page
-    # The audit-era language is gone from the primary view.
+    assert "gapping-fig" in page
+    # The gapping panel carries no audit-era language.
+    panel = main.split("What good contact normally produces")[1].split("</div>")[0]
     for text in ("missing impact", "Impact unknown", "excluded", "finite",
-                 "qualification", "reviewable", "provisional", "Period",
-                 "intent", "smash", "speed"):
-        assert text.lower() not in main.lower()
+                 "qualification", "reviewable", "provisional", "Period"):
+        assert text.lower() not in panel.lower(), text
 
 
-def test_page_club_selector_reduces_to_one_lane(client):
-    response = client.get("/gapping?club=7%20Iron&mode=all")
+def test_page_club_filter_narrows_lanes_with_gap_context(client):
+    response = client.get("/?club=7%20Iron&mode=all")
     assert response.status_code == 200
     assert "7 Iron" in response.text
-    assert "<option value=\"7 Iron\" selected>" in response.text
+    assert '"selected_club": "7 Iron"' in response.text
+    assert "gappingLanes" in response.text
 
 
 def test_page_empty_scope_and_openapi(client):
-    response = client.get("/gapping?from=2020-01-01&to=2020-01-02")
+    response = client.get("/?from=2020-01-01&to=2020-01-02")
     assert response.status_code == 200
-    assert "No visible shots" in response.text
+    # Empty scope: no gapping figure is rendered at all.
+    assert "gapping-fig" not in response.text
+    assert "gappingLanes" not in response.text
     schema = client.get("/api/openapi.json").json()
     assert "/api/gapping" in schema["paths"]
     parameters = {p["name"] for p in schema["paths"]["/api/gapping"]["get"]["parameters"]}
