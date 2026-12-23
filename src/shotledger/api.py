@@ -158,45 +158,6 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         _json.dumps(result, allow_nan=False)
         return result
 
-    @app.get("/api/trends")
-    def api_trends(
-        filters: ShotFilters,
-        period_a_from: str | None = Query(default=None),
-        period_a_to: str | None = Query(default=None),
-        period_b_from: str | None = Query(default=None),
-        period_b_to: str | None = Query(default=None),
-    ):
-        """Descriptive rolling inputs and optional disjoint-period comparison."""
-        from .trends import (build_trend_view, compare_periods,
-                             validate_disjoint_periods)
-        values = [period_a_from, period_a_to, period_b_from, period_b_to]
-        requested = any(values)
-        try:
-            shots = load_shots_data(*filters)
-            roll, summary = build_trend_view(shots)
-            result = {
-                "rolling": roll.to_dict(orient="records"),
-                "clubs": summary.to_dict(orient="records"),
-                "comparison_requested": requested,
-                "comparison": None,
-            }
-            if requested:
-                if not all(values):
-                    raise ValueError("Choose both start and end dates for Period A and Period B")
-                period_a, period_b = validate_disjoint_periods(values[:2], values[2:])
-                club = filters[4]
-                a_shots = load_shots_data("all", None, period_a[0], period_a[1], club)
-                b_shots = load_shots_data("all", None, period_b[0], period_b[1], club)
-                result["period_a"] = period_a
-                result["period_b"] = period_b
-                result["comparison"] = compare_periods(a_shots, b_shots).to_dict(orient="records")
-            # Verify the nested payload is strict JSON before FastAPI encodes it;
-            # the single-table _records helper is not suitable for this shape.
-            _json.dumps(result, default=str, allow_nan=False)
-            return result
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(400, str(exc)) from exc
-
     @app.get("/api/stats")
     def api_stats(filters: ShotFilters):
         """Per-club statistics. avg_side trims 20% per tail; side_stdev uses all
@@ -217,11 +178,6 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         if mode not in ("all", "centre"):
             raise HTTPException(400, "mode must be one of ('all', 'centre')")
         return _records(dispersion_stats(select_mode(load_shots_data(*filters), mode)))
-
-    @app.get("/api/dispersion/history")
-    def api_dispersion_history(filters: ShotFilters):
-        from .dispersion import dispersion_history
-        return _records(dispersion_history(load_shots_data(*filters)))
 
     @app.get("/api/dispersion/aim")
     def api_dispersion_aim(filters: ShotFilters):

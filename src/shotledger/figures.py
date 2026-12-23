@@ -1,7 +1,6 @@
 """Plotly figure builders for the web dashboard (plain JSON-able dicts)."""
 
 import math
-from datetime import date
 
 import pandas as pd
 
@@ -923,96 +922,3 @@ def fairway_dispersion(shots, zones="68") -> dict:
     return {"clubs": clubs, "figure": figure, "zones": zones}
 
 
-def rolling_spread(rolling_df, gap_days: int = 30) -> dict:
-    """Pooled rolling spread on a real calendar axis, one line per club.
-
-    Each point retains its practice date in ``customdata``.  A null separator
-    is inserted when consecutive practice dates are more than ``gap_days``
-    apart, so a line never visually interpolates a long absence.  Warm-up and
-    missing-measurement nulls are retained as well.
-    """
-    traces = []
-    if rolling_df.empty:
-        return _empty_figure("No rolling spread estimate for these shots.")
-    order = [col for col in ("session_date", "shot_time", "report_id", "shot_id")
-             if col in rolling_df.columns]
-    for club in _clubs_in_longest_order(rolling_df):
-        g = rolling_df[rolling_df["club"] == club]
-        g = g.sort_values(order, kind="stable") if order else g
-        xs, ys, customdata = [], [], []
-        previous_date = None
-        for _, row in g.iterrows():
-            raw_date = row.get("session_date")
-            try:
-                missing_date = raw_date is None or bool(raw_date != raw_date)
-            except (TypeError, ValueError):
-                # pd.NA and similar scalar missing markers do not support bool.
-                missing_date = raw_date is None or str(raw_date) in ("<NA>", "NaT")
-            date_text = str(raw_date) if not missing_date and str(raw_date) else ""
-            current_date = None
-            if date_text:
-                try:
-                    current_date = date.fromisoformat(date_text[:10])
-                except ValueError:
-                    current_date = None
-            if (previous_date is not None and current_date is not None and
-                    (current_date - previous_date).days > gap_days):
-                # Plotly treats a null point as a line break.  The marker-only
-                # observations on either side remain visible.  Keep the gap
-                # duration in hover metadata as well as on the date axis.
-                xs.append(None)
-                ys.append(None)
-                customdata.append([f"Gap: {(current_date - previous_date).days} days", "", "", ""])
-            xs.append(date_text or None)
-            value = _num(row.get("spread_pct"))
-            ys.append(value)
-            customdata.append([
-                date_text or "Undated",
-                str(row.get("shot_time") or ""),
-                _num(row.get("spread_yd")),
-                _num(row.get("carry_yd")),
-            ])
-            if current_date is not None:
-                previous_date = current_date
-        if all(y is None for y in ys):
-            continue
-        traces.append({
-            "type": "scatter", "mode": "lines+markers", "name": club,
-            "x": xs, "y": ys, "customdata": customdata,
-            "connectgaps": False,
-            "marker": {"size": 5, "opacity": 0.65},
-            "hovertemplate": ("%{customdata[0]} %{customdata[1]}<br>"
-                              "%{y}% of rolling carry<br>"
-                              "%{customdata[2]} yd radius · carry %{customdata[3]} yd"
-                              f"<extra>{club}</extra>"),
-        })
-    if not traces:
-        return _empty_figure("No rolling spread estimate for these shots.")
-    layout = {"height": 430, "margin": {"l": 65, "r": 25, "t": 55, "b": 65},
-              "xaxis": {"title": "Practice date (calendar time; lines break after long absences)",
-                        "type": "date"},
-              "yaxis": {"title": "Rolling spread (% of rolling carry)"},
-              "legend": {"orientation": "h", "y": 1.15}, "paper_bgcolor": "#fff"}
-    return {"data": traces, "layout": layout, "config": {"displaylogo": False, "responsive": True}}
-
-
-def trend_lines(history, value: str = "avg_carry", ylabel: str = "yd") -> dict:
-    """One line per club over sessions. `value` is a club_history column."""
-    traces = []
-    for club in sort_clubs(history["club"].unique()):  # legend follows club order
-        g = history[history["club"] == club]
-        g = g.sort_values("session_date")
-        traces.append({
-            "type": "scatter", "mode": "lines+markers", "name": club,
-            "x": [str(d) for d in g["session_date"]],
-            "y": list(map(_num, g[value])),
-            "hovertemplate": "%{y} <extra>" + club + "</extra>",
-        })
-    zero_line = value == "avg_side"
-    layout = {"height": 380, "margin": {"l": 60, "r": 20, "t": 40, "b": 60},
-              "xaxis": {"title": "Session"}, "yaxis": {"title": ylabel},
-              "legend": {"orientation": "h", "y": 1.15}, "paper_bgcolor": "#fff"}
-    if zero_line:
-        layout["shapes"] = [{"type": "line", "x0": 0, "x1": 1, "xref": "paper",
-                             "y0": 0, "y1": 0, "line": {"color": "#888", "dash": "dash"}}]
-    return {"data": traces, "layout": layout, "config": {"displaylogo": False, "responsive": True}}

@@ -32,7 +32,7 @@ def main(ctx, data_dir):
 @click.option("--reload", is_flag=True, help="Auto-reload on code changes (dev).")
 @click.pass_context
 def serve(ctx, host, port, reload):
-    """Run the local web dashboard (overview, trends, shots, dispersion, scrape)."""
+    """Run the local web dashboard (overview, shots, dispersion, impact, gapping, scrape)."""
     import uvicorn
     host = host or os.environ.get("SHOTLEDGER_HOST") or "127.0.0.1"
     port = port or int(os.environ.get("SHOTLEDGER_PORT") or 8321)

@@ -103,12 +103,6 @@ def test_middle_60_is_distinct_from_dispersion_everywhere(loaded_client):
     assert "robust" not in dispersion.lower()
 
 
-def test_trends_page(loaded_client):
-    resp = loaded_client.get("/trends")
-    assert resp.status_code == 200
-    assert "carry" in resp.text.lower()
-
-
 def test_shots_page_and_filters(loaded_client):
     resp = loaded_client.get("/shots")
     assert resp.status_code == 200
@@ -247,13 +241,10 @@ def test_dispersion_page(loaded_client):
     for text in ("Robust", "Measured carry / side", "Typical miss",
                  "quick glossary", "shots_used_robust", "excluded", "finite"):
         assert text.lower() not in main.lower(), text
-    # Duplicated time-series panels have moved to Trends; the pointer stays.
-    assert "Changes over practice time" in resp.text
-    assert "Observed spread by practice period" not in resp.text
+    # The duplicated time-series panels are gone with Trends; the page is
+    # the current-scope picture only.
     assert "rolling-fig" not in resp.text
-    trends = loaded_client.get("/trends").text
-    assert "Pooled rolling spread by calendar date" in trends
-    assert "Compare explicit date ranges" in trends
+    assert "Changes over practice time" not in resp.text
 
 
 def test_dispersion_page_centre_mode_lands_on_centre_strikes(loaded_client):
@@ -432,7 +423,7 @@ def test_shot_panel_default_metric_set(loaded_client):
 
 
 def test_pages_accept_range_params(loaded_client):
-    for path in ("/", "/trends", "/shots", "/dispersion"):
+    for path in ("/", "/shots", "/dispersion"):
         resp = loaded_client.get(f"{path}?from=2026-01-01&to=2026-12-31")
         assert resp.status_code == 200, path
         assert 'name="from" value="2026-01-01"' in resp.text
@@ -441,7 +432,7 @@ def test_pages_accept_range_params(loaded_client):
 
 
 def test_pages_reject_reversed_ranges(loaded_client):
-    for path in ("/", "/trends", "/shots", "/dispersion", "/shots.csv"):
+    for path in ("/", "/shots", "/dispersion", "/shots.csv"):
         resp = loaded_client.get(f"{path}?from=2026-12-31&to=2026-01-01")
         assert resp.status_code == 400, path
         assert "reversed" in resp.json()["detail"]
@@ -556,7 +547,7 @@ import re
 
 _BAD_JSON_TOKEN = re.compile(r"[:\[,\s](NaN|-?Infinity)[,\]\}\s]")
 
-PAGES = ["/", "/dispersion", "/trends", "/shots", "/links", "/system"]
+PAGES = ["/", "/dispersion", "/shots", "/links", "/system"]
 
 
 @pytest.mark.parametrize("path", PAGES)
@@ -586,10 +577,10 @@ def test_report_page_embeds_no_nan_or_infinity(loaded_client):
 def sparse_session_client(tmp_path):
     """A store whose history has a hole — the shape that produced the bug.
 
-    A club with a one-shot session gets `lr_sigma_robust = None`, which
-    `trend_lines` turned into a bare NaN in the dispersion page's inline
-    figure. The shared 40-shot fixture is a single dense session and never
-    reaches this path, so it cannot guard the regression on its own.
+    A club with a one-shot session gets `lr_sigma_robust = None`, which an
+    early figure builder turned into a bare NaN in the dispersion page's
+    inline figure. The shared 40-shot fixture is a single dense session and
+    never reaches this path, so it cannot guard the regression on its own.
     """
     store = Store(tmp_path / "shotledger.db")
     rows = [
@@ -609,7 +600,7 @@ def sparse_session_client(tmp_path):
     return TestClient(app)
 
 
-@pytest.mark.parametrize("path", ["/dispersion", "/trends", "/"])
+@pytest.mark.parametrize("path", ["/dispersion", "/"])
 def test_sparse_history_embeds_no_nan_or_infinity(sparse_session_client, path):
     resp = sparse_session_client.get(path)
     assert resp.status_code == 200
@@ -639,7 +630,7 @@ def test_missing_measurements_keep_shot_and_render_dash_on_each_page(tmp_path):
                          'shot_id': 'one', 'club_speed_mph': 75.0,
                          'impact_height': 0.001, 'impact_offset': 0.0}])
     c = TestClient(create_app(tmp_path))
-    for path in ('/', '/dispersion', '/trends', '/club/PW', '/report/contact', '/shots'):
+    for path in ('/', '/dispersion', '/club/PW', '/report/contact', '/shots'):
         resp = c.get(path)
         assert resp.status_code == 200
         assert '>nan<' not in resp.text and '>None<' not in resp.text

@@ -3,8 +3,7 @@ import pandas as pd
 import pytest
 
 from shotledger.dispersion import (MODES, aim_zone, centre_strike_mask,
-                                   dispersion_history, dispersion_stats,
-                                   improvement, rolling, select_mode)
+                                   dispersion_stats, select_mode)
 
 
 def club_frame(club="7 Iron", dates=None, sides=None, carries=None, n=None):
@@ -65,30 +64,6 @@ def test_typical_window_is_middle_plus_minus_sigma():
     assert row["window_hi"] == pytest.approx(row["middle_side"] + row["lr_sigma"], abs=0.01)
 
 
-def test_history_one_row_per_club_session_with_robust_and_pct():
-    f1 = club_frame(sides=[2, -2, 1, -1, 0, 0, 3, -3, 1, -1], dates=["2026-11-01"] * 10)
-    f2 = club_frame(sides=[6, -6, 4, -4, 5, -5, 7, -7, 5, -5], dates=["2026-12-01"] * 10)
-    hist = dispersion_history(pd.concat([f1, f2]))
-    assert len(hist) == 2
-    early = hist[hist["session_date"] == "2026-11-01"].iloc[0]
-    late = hist[hist["session_date"] == "2026-12-01"].iloc[0]
-    assert early["lr_sigma"] < late["lr_sigma"]  # got worse in this synthetic data
-
-
-def test_improvement_summary_sorted_longest_first():
-    """'Am I improving?' must list clubs longest-first like every other
-    table: Driver before 7 Iron before Wedge, whatever the yardages say."""
-    sides = [2, -2, 1, -1, 0, 0, 3, -3, 1, -1]
-    frames = []
-    for club, carry, dates in [("Wedge", 100.0, ["2026-11-01", "2026-12-01"]),
-                               ("Driver", 250.0, ["2026-11-01", "2026-12-01"]),
-                               ("7 Iron", 150.0, ["2026-11-01", "2026-12-01"])]:
-        frames += [club_frame(club=club, sides=sides, carries=[carry] * 10,
-                              dates=[d] * 10) for d in dates]
-    summary = improvement(dispersion_history(pd.concat(frames)))
-    assert list(summary["club"]) == ["Driver", "7 Iron", "Wedge"]
-
-
 def test_dispersion_stats_sorted_longest_first():
     frames = [club_frame(club=c, carries=[y] * 10,
                          sides=[2, -2, 1, -1, 0, 0, 3, -3, 1, -1])
@@ -98,25 +73,6 @@ def test_dispersion_stats_sorted_longest_first():
     stats = dispersion_stats(pd.concat(frames, ignore_index=True))
     assert list(stats["club"]) == ["Driver", "4 Iron", "9 Iron", "50 Wedge",
                                    "Putter"]
-
-
-def test_improvement_summary_empty_history():
-    assert improvement(pd.DataFrame()).empty
-
-
-def test_rolling_center_distance_and_pct():
-    rng = np.random.default_rng(1)
-    sides = rng.normal(0, 5, 50)
-    carries = [150.0] * 50
-    df = club_frame(sides=sides, carries=carries,
-                    dates=["2026-12-01"] * 50)
-    r = rolling(df, window=10)
-    assert len(r) == 50
-    # rolling spread in yards and as % of carry (first rows warm up to NaN)
-    warm = r.dropna(subset=["spread_yd"])
-    assert len(warm) > 40
-    check = warm.assign(diff=(warm["spread_pct"] - warm["spread_yd"] / 150.0 * 100).abs())
-    assert check["diff"].max() < 0.01
 
 
 def test_worst_case_measures_from_the_aim_point_not_the_pin():
@@ -363,8 +319,7 @@ def test_robust_mask_excludes_nothing_below_ten_shots():
     The rule is "drop the worst 10%, but never go below _MIN_ROBUST_SHOTS(8)".
     Those two clauses only both allow an exclusion from n=10 up, so for any
     club with 9 or fewer shots the robust sigma is *identical* to the raw one.
-    On real session data that is most club+session rows, which matters because
-    improvement() builds its verdicts on lr_sigma_robust.
+    On real session data that is most club+session rows.
     """
     import numpy as np
 
@@ -375,17 +330,6 @@ def test_robust_mask_excludes_nothing_below_ten_shots():
         assert _robust_mask(values, float(np.median(values))).all(), n
     ten = np.arange(10, dtype=float)
     assert (~_robust_mask(ten, float(np.median(ten)))).sum() == 1
-
-
-def test_observed_delta_from_zero_reports_contributing_dates_and_shots():
-    dates = ['2026-11-01'] * 2 + ['2026-11-02'] * 3
-    history = dispersion_history(club_frame(dates=dates, sides=[0, 0, -2, 2, None]))
-    row = improvement(history).iloc[0]
-    assert row['lr_change_yd'] == pytest.approx(2.83)
-    assert (row['early_dates'], row['late_dates']) == (1, 1)
-    assert (row['early_shots'], row['late_shots']) == (2, 3)
-    single = improvement(history.iloc[:1]).iloc[0]
-    assert pd.isna(single['lr_change_yd']) and single['late_dates'] == 0
 
 
 def test_sparse_dispersion_keeps_valid_axes_and_leaves_spread_undefined():
@@ -399,25 +343,10 @@ def test_sparse_dispersion_keeps_valid_axes_and_leaves_spread_undefined():
     assert pd.isna(zone['semi_x_68']) and pd.isna(zone['radius_95'])
 
 
-def test_rolling_spread_uses_only_complete_pairs():
-    shots = club_frame(sides=[0, 1, -1, np.inf, 0, 2, None],
-                       carries=[100, 110, 105, 999, 102, 103, 888])
-    paired = shots.iloc[[0, 1, 2, 4, 5]]
-    assert rolling(shots)['spread_yd'].dropna().tolist() == rolling(paired)['spread_yd'].dropna().tolist()
-
-
 def test_old_object_columns_accept_missing_markers_and_numeric_strings():
     shots = club_frame(sides=[0, pd.NA, '2', 'missing'], carries=['100', None, 120, 140])
     assert dispersion_stats(shots).iloc[0]['middle_side'] == 1
     assert aim_zone(shots).iloc[0]['avg_carry_yd'] == 120
-    assert len(rolling(shots)) == 4
-
-
-def test_missing_summary_delta_is_null_next_to_an_observed_delta():
-    shots = pd.concat([club_frame(club='PW', sides=[1]),
-                       club_frame(sides=[1, 2, 3, 4], dates=['a', 'a', 'b', 'b'])])
-    rows = improvement(dispersion_history(shots)).to_dict('records')
-    assert rows[0]['lr_change_yd'] == 0 and rows[1]['lr_change_yd'] is None
 
 
 # ---------------------------------------------------------------------------

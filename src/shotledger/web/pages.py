@@ -169,58 +169,6 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
             "active": "overview",
         })
 
-    @app.get("/trends", response_class=HTMLResponse)
-    def trends(request: Request):
-        from ..trends import (ROLLING_GAP_DAYS, ROLLING_WINDOW,
-                              build_trend_view, compare_periods,
-                              validate_disjoint_periods)
-
-        comparison_keys = ("period_a_from", "period_a_to", "period_b_from", "period_b_to")
-        comparison_requested = any(request.query_params.get(key) for key in comparison_keys)
-        # The rolling toolbar and comparison use the same validated scope
-        # rules as the other pages; latest cannot be combined with date bounds.
-        shots = load_shots_fn(request)
-        roll, scoped_summary = build_trend_view(shots)
-        clubs = sort_clubs(shots["club"].unique()) if not shots.empty else []
-        sessions = int(shots["session_date"].replace("", None).nunique()) if not shots.empty else 0
-        comparison = None
-        comparison_error = None
-        period_a = period_b = None
-        if comparison_requested:
-            try:
-                values = [request.query_params.get(key) for key in comparison_keys]
-                if not all(values):
-                    raise ValueError("Choose both start and end dates for Period A and Period B")
-                period_a, period_b = validate_disjoint_periods(values[:2], values[2:])
-                # Load each explicit range through the same visible-shot store
-                # path as every other page.  The club filter remains a filter,
-                # while the main scope toolbar continues to control the rolling
-                # view above.
-                club_filter = request.query_params.get("club") or None
-                period_a_shots = store_fn().load_shots(
-                    scope="all", date_from=period_a[0], date_to=period_a[1], club=club_filter)
-                period_b_shots = store_fn().load_shots(
-                    scope="all", date_from=period_b[0], date_to=period_b[1], club=club_filter)
-                comparison = compare_periods(period_a_shots, period_b_shots).to_dict(orient="records")
-            except (TypeError, ValueError) as exc:
-                comparison_error = str(exc)
-        return templates.TemplateResponse(request, "trends.html.jinja", {
-            "rolling_fig": figures.rolling_spread(roll, gap_days=ROLLING_GAP_DAYS),
-            "scoped_summary": scoped_summary.to_dict(orient="records"),
-            "comparison": comparison,
-            "comparison_error": comparison_error,
-            "comparison_requested": comparison_requested,
-            "period_a": period_a, "period_b": period_b,
-            "period_a_from": request.query_params.get("period_a_from", ""),
-            "period_a_to": request.query_params.get("period_a_to", ""),
-            "period_b_from": request.query_params.get("period_b_from", ""),
-            "period_b_to": request.query_params.get("period_b_to", ""),
-            "rolling_window": ROLLING_WINDOW,
-            "rolling_gap_days": ROLLING_GAP_DAYS,
-            "clubs": clubs, "sessions": sessions,
-            **_date_params(request), "active": "trends",
-        })
-
     @app.get("/shots", response_class=HTMLResponse)
     def shots_page(request: Request):
         df = load_shots_fn(request)

@@ -131,9 +131,6 @@ def test_dispersion_endpoints(which, request):
     assert {"club", "middle_side_robust", "lr_sigma", "lr_sigma_robust",
             "fb_sigma", "fb_sigma_robust", "lr_sigma_pct",
             "window_lo", "window_hi"} <= set(rows[0])
-    hist = client.get("/api/dispersion/history").json()
-    assert hist
-    assert "session_date" in hist[0]
 
 
 def test_aim_zone_endpoint(client):
@@ -399,7 +396,7 @@ def test_api_from_to_filter(client):
 def test_api_from_to_on_derived_endpoints(client):
     scraped(client)
     d1 = max(s["session_date"] for s in client.get("/api/shots").json())
-    for endpoint in ("/api/stats", "/api/dispersion", "/api/dispersion/history",
+    for endpoint in ("/api/stats", "/api/dispersion",
                      "/api/dispersion/aim", "/api/dispersion/window", "/api/history"):
         wide = client.get(endpoint).json()
         tight_response = client.get(f"{endpoint}?from={d1}&to={d1}")

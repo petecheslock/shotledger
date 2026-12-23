@@ -1,4 +1,4 @@
-"""Dispersion analytics: left/right, front/back, center of pattern, and trends.
+"""Dispersion analytics: left/right, front/back, and center of pattern.
 
 Conventions follow TrackMan's own shot-analysis guidance:
 - left/right and front/back (carry) dispersions are reported per axis
@@ -196,130 +196,13 @@ def aim_window(shots: pd.DataFrame) -> pd.DataFrame:
     return sort_values(df).reset_index(drop=True)
 
 
-def dispersion_history(shots: pd.DataFrame) -> pd.DataFrame:
-    """Per club per session — the inputs for 'am I improving' charts."""
-    if shots.empty:
-        return pd.DataFrame()
-    rows = []
-    for (club, date), g in shots.groupby(["club", "session_date"]):
-        rows.append({"club": club, "session_date": date, **_club_stats(g)})
-    # club groups in canonical order, sessions chronological inside each
-    df = pd.DataFrame(rows).sort_values("session_date", kind="stable")
-    return sort_values(df).reset_index(drop=True)
-
-
-def rolling(shots: pd.DataFrame, window: int = 20, gap_days: int | None = 30) -> pd.DataFrame:
-    """Per shot: distance from the club's rolling center, smoothed, in yd and %.
-
-    'spread_yd' is the rolling mean absolute distance from the rolling middle
-    (LR + FB combined as a radius); 'spread_pct' expresses it as % of rolling
-    carry so clubs of different lengths can share one chart.  A long calendar
-    absence starts a new segment: neither the centre nor the window is carried
-    across it.  ``gap_days=None`` retains the historical continuous-window
-    behaviour for API callers that explicitly want it.
-    """
-    if shots.empty:
-        return pd.DataFrame()
-    if window < 1:
-        raise ValueError("rolling window must be positive")
-    if gap_days is not None and gap_days < 0:
-        raise ValueError("rolling gap_days must be non-negative or None")
-    order = [c for c in ("session_date", "shot_time", "report_id", "shot_id")
-             if c in shots.columns]
-    df = shots.sort_values(order, kind="stable").reset_index(drop=True)
-    out = []
-    for club, g in df.groupby("club", sort=False):
-        g = g.sort_values(order, kind="stable") if order else g
-        g = g.copy().reset_index(drop=True)
-        segments = [g]
-        if gap_days is not None and "session_date" in g:
-            dates = pd.to_datetime(g["session_date"], errors="coerce")
-            segments = []
-            start = 0
-            previous = None
-            for pos, current in enumerate(dates):
-                if pd.isna(current):
-                    # Undated historical rows cannot establish a calendar
-                    # break; they stay attached to an adjacent segment.
-                    continue
-                if previous is not None and (current - previous).days > gap_days:
-                    # Normally pos is the first row of the new segment.  If
-                    # undated rows intervene, keep them at the start of the
-                    # new segment and never include the newly dated row in
-                    # the preceding segment.
-                    split = pos
-                    while split > start and pd.isna(dates.iloc[split - 1]):
-                        split -= 1
-                    segments.append(g.iloc[start:split])
-                    start = split
-                previous = current
-            segments.append(g.iloc[start:])
-        for segment in segments:
-            if segment.empty:
-                continue
-            pairs = landing_pairs(segment)
-            side, carry = pairs["carry_side_yd"], pairs["carry_yd"]
-            min_periods = min(3, window)
-            mid_s = side.rolling(window, min_periods=min_periods).mean()
-            mid_c = carry.rolling(window, min_periods=min_periods).mean()
-            radius = np.hypot(side - mid_s, carry - mid_c)
-            spread = radius.rolling(window, min_periods=min_periods).mean()
-            keep_cols = [c for c in ("session_date", "shot_time", "report_id", "shot_id",
-                                     "club", "carry_side_yd", "carry_yd") if c in g.columns]
-            part = segment[keep_cols].copy()
-            for key, metric in (("center_side", mid_s), ("center_carry", mid_c),
-                                ("spread_yd", spread), ("spread_pct", spread / mid_c * 100)):
-                part[key] = _r(metric.reindex(segment.index).to_numpy())
-            out.append(part)
-    if not out:
-        return pd.DataFrame()
-    result = pd.concat(out)
-    # Restore chronological/source order after calculating each segment.  The
-    # figure builder applies the same deterministic date/time/id ordering.
-    order = [c for c in ("session_date", "shot_time", "report_id", "shot_id")
-             if c in result.columns]
-    result = result.sort_values(order, kind="stable") if order else result
-    return result.reset_index(drop=True)
-
-
-def improvement(history: pd.DataFrame) -> pd.DataFrame:
-    """Observed date-weighted means, split by practice date for each club.
-
-    Ordered longest-club-first, like every other per-club table (clubs.py);
-    groupby alone would hand back alphabetical clubs."""
-    if history.empty:
-        return pd.DataFrame()
-    rows = []
-    for club, g in history.sort_values("session_date").groupby("club"):
-        half = max(1, len(g) // 2)
-        early, late = g.iloc[:half], g.iloc[half:]
-        lr_early = early["lr_sigma_robust"].mean()
-        lr_late = late["lr_sigma_robust"].mean()
-        change = _r(lr_late - lr_early)
-        rows.append({
-            "club": club,
-            "avg_carry_yd": _r(g["avg_carry_yd"].mean()),
-            "lr_sigma_early": _r(lr_early),
-            "lr_sigma_late": _r(lr_late),
-            "fb_sigma_early": _r(early["fb_sigma_robust"].mean()),
-            "fb_sigma_late": _r(late["fb_sigma_robust"].mean()),
-            "bias_early": _r(early["middle_side_robust"].dropna().abs().mean()),
-            "bias_late": _r(late["middle_side_robust"].dropna().abs().mean()),
-            "sessions": len(g),
-            "early_dates": len(early), "late_dates": len(late),
-            "early_shots": int(early['shots'].sum()), "late_shots": int(late['shots'].sum()),
-            "lr_change_yd": change,
-            "lr_verdict": f"{change:+.2f} yd observed" if change is not None else "Unavailable",
-        })
-    return sort_values(pd.DataFrame(rows, dtype=object)).reset_index(drop=True)
 
 
 def _r(values):
     """Round to 2dp, mapping anything non-finite to None.
 
     Infinity is as unserializable as NaN once these numbers reach a figure
-    dict or a JSON payload (a zero rolling carry makes `spread_pct` infinite),
-    so both collapse to None rather than only NaN.
+    dict or a JSON payload, so both collapse to None rather than only NaN.
     """
     values = np.asarray(values, dtype=float)
     result = np.round(values, 2)
