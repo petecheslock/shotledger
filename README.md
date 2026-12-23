@@ -22,7 +22,7 @@ link. Neither endpoint needs authentication.
 ```bash
 git clone https://github.com/petecheslock/shotledger.git && cd shotledger
 uv sync
-uv run pytest        # no network and no data/ needed
+uv run pytest        # no network needed; full coverage needs your raw/ archive
 ```
 
 Requires [uv](https://docs.astral.sh/uv/). Python 3.12 comes from `uv.lock`; you do
@@ -37,15 +37,35 @@ uv run shotledger serve        # → http://127.0.0.1:8321
 ```
 
 - **Overview** — club stats (longest/middle/shortest, left/right bias, dispersion),
-  distance box plots, TrackMan-style dispersion map: shots on a 25-yd sample fairway
+  per-club carry lanes with every finite shot, Typical carry and p20–p80 bands
+  when supported by the sample, plus a TrackMan-style dispersion map: shots on a 25-yd sample fairway
   with centerline, per club or all clubs with 1σ/2σ per-axis spread ellipses and gapping
   bands; scope switch: all / latest sessions, or any start → finish date range
   with one-click last 1/3/6/12-month presets
-- **Trends** — carry and dispersion across sessions (fills in as you add reports)
+- **Trends** — pooled shot-level rolling spread on a calendar-date axis, with
+  warm-up/missing-value gaps and breaks after absences over 30 days. Explicit,
+  disjoint date ranges can be compared per club using the same carry, side,
+  raw/robust σ and rolling metrics (rolling spread in both yards and % of carry), with shot counts, finite metric counts and distinct
+  practice dates on both sides. Changes are observations, not improvement or
+  confidence verdicts.
 - **Dispersion** — your **aim window** per club (the yard box you actually cover,
   bounded by your measured left/right/short/long extremes), the 1σ/2σ ellipses
-  overlaid on the landing pattern, raw-vs-robust spread, and observed changes
-  per club across practice dates with sample counts
+  overlaid on the landing pattern, and raw-vs-robust static spread summaries.
+  Time-series readings live on Trends.
+- **Impact** — raw club-face impact dots for one club, with exact filtered,
+  usable and excluded-impact counts, strike summaries and a semantic shot list.
+  TrackMan metres are converted to millimetres; positive offset is toe, negative
+  heel, positive height is high and negative low. A neutral 10 mm coordinate grid
+  keeps heel left/toe right and high at the top without inventing a club-head
+  outline. Select a dot for shot details. Density/heatmap rendering is not
+  released until browser and accessibility checks can be completed.
+- **Gapping** — one question: *what does good contact normally produce with
+  each club?* One lane per club, longest to shortest, showing the centre-strike
+  median carry, the middle of the results (p20–p80), a faint all-shot median
+  reference, and the signed gap to the adjacent club above. A simple
+  All shots / Centre strikes toggle switches the data; centre strike is impact
+  within 16 mm of face centre. A club selector narrows the view to one lane
+  (default: all clubs); clicking a lane opens its shots in the shot panel.
 - **Shots** — filterable, sortable shot table + CSV export
 - **Links** — every share URL you've scraped, when you first got it, whether it still
   opens, and what's archived locally; **Check links** re-opens them all, and the table
@@ -66,6 +86,35 @@ that day. The Overview's report and date counts reflect its filters; opening a
 club from that table keeps the same date selection.
 The same parameters are documented
 in OpenAPI at `/api/openapi.json`.
+
+`GET /api/trends` returns the pooled rolling rows and per-club descriptive
+summary used by `/trends`. With `period_a_from`, `period_a_to`, `period_b_from`
+and `period_b_to`, it also returns the aligned comparison for two disjoint
+inclusive ISO ranges; the rolling view itself continues to use the shared
+scope/date filters.
+
+`GET /api/gapping` returns the same club-lane view used by `/gapping`. Besides
+the shared scope/date parameters it accepts `mode=centre|all` (default
+`centre`) and, on this endpoint only, `club` filters the view to a single lane;
+the adjacent-gap context always comes from the full-bag club order. A centre
+strike is a finite impact pair with
+`hypot(impact_offset_m, impact_height_m) <= 16 mm` (boundary inclusive);
+a missing impact pair is simply not a centre strike. Lane stats are the median
+and p20–p80 of the finite carries (centre strikes, or every shot in `all`
+mode); the signed gap is the difference of adjacent lane medians in the
+longest-to-shortest order, never bridged across a club with no shots. Hidden
+shots stay excluded like everywhere else. These are fitting observations, not
+automatic loft-change prescriptions.
+
+`GET /api/impact` returns the raw impact payload used by `/impact`, including
+`points`, `shot_list`, `counts`, `summary`, `date_range`, `family` and the exact
+coordinate `orientation`. It accepts the same `scope`, `club`, inclusive `from`/
+`to`, and legacy `since` filters as `/api/shots`. Stored `impact_offset` and
+`impact_height` remain in metres in the database; API display fields ending in
+`_mm` are stored metres multiplied by 1000. A row with either coordinate missing,
+non-numeric, NaN or infinite stays in `filtered` but is excluded from `usable`
+and reported in `excluded`. The semantic list is capped at 200 rows while all
+aggregate counts remain exact. No KDE/density values are shipped in this release.
 
 ### Club order
 
@@ -155,6 +204,10 @@ Behaviour worth knowing:
 - **Directories are created for you**, and `~` is expanded. Relative paths resolve
   against the current directory — use absolute paths in Docker.
 - Re-scraping a report rewrites its archive file with the same content (idempotent).
+- Tests run against this same history: the suite reads `raw/` (at the repo root,
+  alongside `data/`) through the adapter in `tests/raw_archive.py`, verifies it against
+  `tests/raw_archive_manifest.json`, and copies reports into temp stores — see
+  [Tests](#tests).
 
 ### When the share links expire
 
@@ -193,6 +246,9 @@ shortest carry, left/right bias (`avg_side`, trimmed mean so a shank can't skew 
 dispersion size (`side_stdev`), and push/pull counts. **Typical carry (Middle 60)**
 is the mean after removing the shortest and longest 20% of shots (or the plain mean
 with fewer than five measured carries); it estimates central distance, not spread.
+The carry chart shows every finite carry and the observed shortest–longest range;
+Typical carry is drawn from five finite carries, and the p20–p80 band from 20.
+The tables expose `carry_p20` / `carry_p80` when that band is supported.
 The club summary's `avg_side` trims both tails; the history's `avg_side` is the
 arithmetic mean for the date. Sample spread is unavailable below two measurements.
 
@@ -255,8 +311,10 @@ The same data is served at `GET /api/dispersion/window`.
 **None of `data/` is source code and none of it is in the container image.** It is
 runtime state that must outlive both the process and the container.
 
-All values are converted to **yards / mph** (TrackMan's API serves metric). Side
-signs follow TrackMan: negative = left, positive = right (for a right-handed player).
+Distance and speed values are converted to **yards / mph** (TrackMan's API serves
+metric); impact offset/height remain in **metres** in storage and are converted to
+millimetres only for impact display. Side signs follow TrackMan: negative = left,
+positive = right (for a right-handed player).
 The shot table captures ~38 columns — distances, speeds, spin (rate, axis, loft,
 index), launch/direction/landing angles, curve, peak height, low point, impact,
 smash, club category, handedness, and tee position. Everything else in the report
@@ -473,9 +531,14 @@ it copies cleanly any time.
 uv run pytest
 ```
 
-The suite includes an end-to-end test of the ingest flow against a local mock of the
-reports API using a captured report whose identity fields are synthetic — see
-[Notes](#notes). It needs no network and no `data/` directory.
+The suite runs against your **real raw archive** (the private `raw/` directory at the
+repo root): the reports, stores, and dashboards the tests exercise are copies of the
+actual history, verified byte-for-byte against the checksum manifest at
+`tests/raw_archive_manifest.json` and staged into throwaway temp dirs.
+Nothing is fetched — the reports API is always a local mock, no test writes to `raw/`
+or `data/`, and no external database is used. On a machine without the archive (a
+fresh public clone, CI) the raw-backed tests **skip explicitly** and only the synthetic
+unit coverage runs.
 
 ## Notes
 
@@ -483,12 +546,13 @@ reports API using a captured report whose identity fields are synthetic — see
 - **`data/` is not in the repo, by design.** The db and `raw/*.json` are gitignored and
   absent from every commit, so nothing here reveals real shots and a fresh clone starts
   empty. See [Restoring the shot history](#restoring-the-shot-history).
-- **The test fixture is synthetic.** `tests/fixtures/sample_report.json` is a real session
-  with the identity replaced: `Player.Name`, `Player.Id`, the facility `User.Name`, the
-  report id and the device/group ids are fakes, and `Birthday` is offset. Every shot value
-  (clubs, carry, total, side, trajectories) is unchanged, so the tests still measure real
-  behaviour. If you re-capture a report into this path, scrub it the same way before
-  committing.
+- **Tests read the private archive; they never publish it.** The old
+  `tests/fixtures/sample_report.json` was a copy of one real report whose shot ids and
+  in-payload player name were *not* actually scrubbed — that "synthetic" fixture has
+  been deleted. Tests now load `raw/` directly through `tests/raw_archive.py`, which
+  verifies every file against the committed checksum manifest (hashes and sizes only —
+  no shot data) and copies reports into temp stores. Keep `raw/` itself out of git, as
+  `data/` already is.
 - Because the repo is public, assume anything you commit here is published permanently;
   history rewriting after the fact is expensive and does not unpublish old clones.
 - Normalization params (`nd_ballType`, `nd_altitude`, `nd_temperature`) are read from

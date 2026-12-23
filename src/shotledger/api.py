@@ -44,6 +44,22 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
                   openapi_url="/api/openapi.json")
     app.state.data_dir = data_dir
 
+    # Same-origin local artwork/renderer assets. Mount before the root report
+    # catch-all so /static/... can never be interpreted as a mirrored report.
+    from fastapi.staticfiles import StaticFiles
+    static_dir = Path(__file__).parent / "web" / "static"
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    # Raster club-face art for the impact view: rendered once here (fast,
+    # ~1 s) and served from /static/faces/.  A read-only install simply
+    # keeps the vector face, so this must never take the app down.
+    try:
+        from .faceart import ensure_assets
+        from .impact import register_face_art
+        register_face_art(ensure_assets(static_dir))
+    except Exception:  # pragma: no cover - presentation only
+        pass
+
     @app.get("/api/version")
     def api_version():
         from .build_info import version_info
@@ -88,7 +104,7 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
             default=None, alias="from", description="Inclusive start date (YYYY-MM-DD)"),
         date_to: str | None = Query(
             default=None, alias="to", description="Inclusive end date (YYYY-MM-DD)"),
-        club: str | None = Query(default=None, description="Exact club name"),
+        club: str | None = Query(default=None, description="Exact club name (on /api/gapping this filters the view to one club)"),
     ):
         """FastAPI dependency documenting the shared shot-filter parameters."""
         return scope, since, date_from, date_to, club
@@ -110,6 +126,88 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
     def api_shots(filters: ShotFilters):
         return _records(load_shots_data(*filters))
 
+    @app.get("/api/impact")
+    def api_impact(
+        filters: ShotFilters,
+        mode: str = Query(default="centre",
+                          description="centre strikes (default) or all shots"),
+    ):
+        """Club-face strike view: points, density grid and summary statistics.
+
+        The optional club is an exact filter, matching the other shot APIs.
+        ``mode=centre|all`` selects the primary strike set; the density grid
+        is always computed from the club's centre strikes.
+        """
+        from .impact import MODES, build_impact_view
+
+        if mode not in MODES:
+            raise HTTPException(400, f"mode must be one of {MODES}")
+        shots = load_shots_data(*filters)
+        bag = load_shots_data(*filters[:4], club=None)["club"].unique()
+        result = build_impact_view(shots, selected_club=filters[4],
+                                   all_clubs=bag, mode=mode)
+        _json.dumps(result, allow_nan=False)
+        return result
+
+    @app.get("/api/gapping")
+    def api_gapping(
+        request: Request, filters: ShotFilters,
+        mode: str = Query(default="centre", description="centre strikes (default) or all shots"),
+    ):
+        """Club-lane gapping: what good contact normally produces per club.
+
+        ``mode=centre|all`` is the All shots / Centre strikes toggle.  On this
+        endpoint ``club`` filters the view to one lane; gaps come from the
+        adjacent lane visible in the full-bag order.
+        """
+        from .gapping import MODES, build_gapping_view
+        if mode not in MODES:
+            raise HTTPException(400, f"mode must be one of {MODES}")
+        scoped = load_shots_data(*filters[:4], club=None)
+        result = build_gapping_view(scoped, mode=mode,
+                                    selected_club=filters[4])
+        _json.dumps(result, allow_nan=False)
+        return result
+
+    @app.get("/api/trends")
+    def api_trends(
+        filters: ShotFilters,
+        period_a_from: str | None = Query(default=None),
+        period_a_to: str | None = Query(default=None),
+        period_b_from: str | None = Query(default=None),
+        period_b_to: str | None = Query(default=None),
+    ):
+        """Descriptive rolling inputs and optional disjoint-period comparison."""
+        from .trends import (build_trend_view, compare_periods,
+                             validate_disjoint_periods)
+        values = [period_a_from, period_a_to, period_b_from, period_b_to]
+        requested = any(values)
+        try:
+            shots = load_shots_data(*filters)
+            roll, summary = build_trend_view(shots)
+            result = {
+                "rolling": roll.to_dict(orient="records"),
+                "clubs": summary.to_dict(orient="records"),
+                "comparison_requested": requested,
+                "comparison": None,
+            }
+            if requested:
+                if not all(values):
+                    raise ValueError("Choose both start and end dates for Period A and Period B")
+                period_a, period_b = validate_disjoint_periods(values[:2], values[2:])
+                club = filters[4]
+                a_shots = load_shots_data("all", None, period_a[0], period_a[1], club)
+                b_shots = load_shots_data("all", None, period_b[0], period_b[1], club)
+                result["period_a"] = period_a
+                result["period_b"] = period_b
+                result["comparison"] = compare_periods(a_shots, b_shots).to_dict(orient="records")
+            # Verify the nested payload is strict JSON before FastAPI encodes it;
+            # the single-table _records helper is not suitable for this shape.
+            _json.dumps(result, default=str, allow_nan=False)
+            return result
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/api/stats")
     def api_stats(filters: ShotFilters):
         """Per-club statistics. avg_side trims 20% per tail; side_stdev uses all
@@ -117,9 +215,19 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         return _records(club_stats(load_shots_data(*filters)))
 
     @app.get("/api/dispersion")
-    def api_dispersion(filters: ShotFilters):
-        from .dispersion import dispersion_stats
-        return _records(dispersion_stats(load_shots_data(*filters)))
+    def api_dispersion(
+        filters: ShotFilters,
+        mode: str = Query(default="all",
+                          description="All shots (default) or centre strikes"
+                                      " (16 mm radial, shared with gapping/impact)"),
+    ):
+        """Per-club dispersion. ``mode=all`` is the historical, unfiltered
+        behaviour; ``mode=centre`` scopes every statistic to centre strikes
+        before computing — the same rows the Dispersion page's toggle shows."""
+        from .dispersion import dispersion_stats, select_mode
+        if mode not in ("all", "centre"):
+            raise HTTPException(400, "mode must be one of ('all', 'centre')")
+        return _records(dispersion_stats(select_mode(load_shots_data(*filters), mode)))
 
     @app.get("/api/dispersion/history")
     def api_dispersion_history(filters: ShotFilters):

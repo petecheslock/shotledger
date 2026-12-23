@@ -2,20 +2,22 @@ import copy
 
 import pytest
 
+from conftest import REPORT_ID
+
 from shotledger.parser import parse_report, parse_snapshot
 
 
-def test_parse_report_produces_one_row_per_shot(sample_report):
-    shots = parse_report(sample_report, ball_type="Premium", altitude=0.0, temperature=25.0)
+def test_parse_report_produces_one_row_per_shot(primary_report):
+    shots = parse_report(primary_report, ball_type="Premium", altitude=0.0, temperature=25.0)
     assert len(shots) == 40  # 4 clubs x 10 shots
 
 
-def test_shot_row_fields_and_unit_conversions(sample_report):
-    shots = parse_report(sample_report, ball_type="Premium", altitude=0.0, temperature=25.0)
+def test_shot_row_fields_and_unit_conversions(primary_report):
+    shots = parse_report(primary_report, ball_type="Premium", altitude=0.0, temperature=25.0)
     pw = [s for s in shots if s["club"] == "Pitching Wedge"]
     assert len(pw) == 10
     s = next(s for s in pw if s["shot_id"] == "88edef92-702c-4d1e-8cfe-1b94f91fd809")
-    assert s["report_id"] == "00000000-0000-4000-8000-000000000000"
+    assert s["report_id"] == REPORT_ID
     assert s["session_date"] == "2026-12-01"
     assert s["shot_time"].startswith("2026-12-01T16:41:46")
     assert s["carry_yd"] == pytest.approx(118.481, abs=0.001)
@@ -53,14 +55,14 @@ def test_shot_row_fields_and_unit_conversions(sample_report):
     assert s["ball_type"] == "Premium"
 
 
-def test_parse_report_keeps_all_clubs_with_names_normalized(sample_report):
-    shots = parse_report(sample_report, ball_type=None, altitude=None, temperature=None)
+def test_parse_report_keeps_all_clubs_with_names_normalized(primary_report):
+    shots = parse_report(primary_report, ball_type=None, altitude=None, temperature=None)
     clubs = {s["club"] for s in shots}
     assert clubs == {"Pitching Wedge", "50 Wedge", "7 Iron", "8 Iron"}
 
 
-def test_parse_report_skips_hidden_shots(sample_report):
-    report = copy.deepcopy(sample_report)
+def test_parse_report_skips_hidden_shots(primary_report):
+    report = copy.deepcopy(primary_report)
     hidden = report["StrokeGroups"][0]["Strokes"][0]["Id"]
     report["Settings"]["HiddenShots"] = [hidden]
     shots = parse_report(report, ball_type=None, altitude=None, temperature=None)
@@ -68,33 +70,33 @@ def test_parse_report_skips_hidden_shots(sample_report):
     assert hidden not in {s["shot_id"] for s in shots}
 
 
-def test_parse_report_skips_shot_without_measurement_or_contact(sample_report):
-    report = copy.deepcopy(sample_report)
+def test_parse_report_skips_shot_without_measurement_or_contact(primary_report):
+    report = copy.deepcopy(primary_report)
     del report["StrokeGroups"][0]["Strokes"][1]["Measurement"]
     del report["StrokeGroups"][0]["Strokes"][1]["ImpactLocation"]
     shots = parse_report(report, ball_type=None, altitude=None, temperature=None)
     assert len(shots) == 39
 
 
-def _with_club_speed(sample_report, value):
+def _with_club_speed(primary_report, value):
     """Fixture copy with the first shot's ClubSpeed replaced by `value`."""
-    report = copy.deepcopy(sample_report)
+    report = copy.deepcopy(primary_report)
     report["StrokeGroups"][0]["Strokes"][0]["Measurement"]["ClubSpeed"] = value
     return parse_report(report, ball_type=None, altitude=None, temperature=None)
 
 
 @pytest.mark.parametrize("bad", [None, float("nan"), "nan", "NaN", "", "  ", "n/a", float("inf"), False])
-def test_parse_report_skips_unusable_club_speed(sample_report, bad):
+def test_parse_report_skips_unusable_club_speed(primary_report, bad):
     """A shot without a finite club speed is not imported."""
-    shots = _with_club_speed(sample_report, bad)
+    shots = _with_club_speed(primary_report, bad)
     assert len(shots) == 39
     assert shots[0]["club_speed_mph"] is not None
     # The remaining shots keep their speeds.
     assert all(s["club_speed_mph"] is not None for s in shots)
 
 
-def test_snapshot_with_only_missing_speed_is_a_valid_empty_import(sample_report):
-    report = copy.deepcopy(sample_report)
+def test_snapshot_with_only_missing_speed_is_a_valid_empty_import(primary_report):
+    report = copy.deepcopy(primary_report)
     for group in report["StrokeGroups"]:
         for stroke in group["Strokes"]:
             stroke["Measurement"].pop("ClubSpeed", None)

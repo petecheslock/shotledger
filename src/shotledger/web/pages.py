@@ -16,8 +16,8 @@ from ..clubs import sort_clubs
 from ..columns import (ALL_KEYS, DEFAULT_COLUMNS, LABELS, METRIC_SCALE, TEXT_COLUMNS,
                        format_metric, resolve_columns)
 from ..mirror import mirrored_report_ids
-from ..stats import (MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL, club_history,
-                     club_stats)
+from ..stats import (CARRY_BAND_MIN_SHOTS, MIDDLE_60_EXPLANATION, MIDDLE_60_LABEL,
+                     SPREAD_EXPLANATION, club_history, club_stats)
 from ..urlutil import parse_share_url
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -33,8 +33,25 @@ templates.env.finalize = _display_value
 # {{ value | metric("carry_yd") }} in templates: the sidebar's rounding rules
 # (whole yards/mph/rpm, smash to 2 dp, impact in mm) applied server-side too.
 templates.env.filters["metric"] = format_metric
+
+
+def _profile_number(value, digits=1):
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return "—"
+    return f"{value:,.{digits}f}"
+
+
+templates.env.filters["profile_number"] = _profile_number
 templates.env.globals["middle_60_label"] = MIDDLE_60_LABEL
 templates.env.globals["middle_60_explanation"] = MIDDLE_60_EXPLANATION
+templates.env.globals["carry_band_min_shots"] = CARRY_BAND_MIN_SHOTS
+templates.env.globals["spread_explanation"] = SPREAD_EXPLANATION
+templates.env.globals["carry_chart_explanation"] = (
+    "Dots show every finite carry; the line is the observed shortest–longest range. "
+    "Typical carry appears with at least 5 finite carries; the p20–p80 band appears "
+    f"with at least {CARRY_BAND_MIN_SHOTS}. Counts in lane labels are finite carries, "
+    "not total shot rows."
+)
 
 
 def _date_params(request: Request):
@@ -154,15 +171,53 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
 
     @app.get("/trends", response_class=HTMLResponse)
     def trends(request: Request):
+        from ..trends import (ROLLING_GAP_DAYS, ROLLING_WINDOW,
+                              build_trend_view, compare_periods,
+                              validate_disjoint_periods)
+
+        comparison_keys = ("period_a_from", "period_a_to", "period_b_from", "period_b_to")
+        comparison_requested = any(request.query_params.get(key) for key in comparison_keys)
+        # The rolling toolbar and comparison use the same validated scope
+        # rules as the other pages; latest cannot be combined with date bounds.
         shots = load_shots_fn(request)
-        history = club_history(shots)
+        roll, scoped_summary = build_trend_view(shots)
         clubs = sort_clubs(shots["club"].unique()) if not shots.empty else []
-        carry_fig = figures.trend_lines(history, "avg_carry", "Avg carry (yd)") if not history.empty else None
-        bias_fig = figures.trend_lines(history, "avg_side", "Avg side (yd)") if not history.empty else None
-        spread_fig = figures.trend_lines(history, "side_stdev", "Side stdev (yd)") if not history.empty else None
+        sessions = int(shots["session_date"].replace("", None).nunique()) if not shots.empty else 0
+        comparison = None
+        comparison_error = None
+        period_a = period_b = None
+        if comparison_requested:
+            try:
+                values = [request.query_params.get(key) for key in comparison_keys]
+                if not all(values):
+                    raise ValueError("Choose both start and end dates for Period A and Period B")
+                period_a, period_b = validate_disjoint_periods(values[:2], values[2:])
+                # Load each explicit range through the same visible-shot store
+                # path as every other page.  The club filter remains a filter,
+                # while the main scope toolbar continues to control the rolling
+                # view above.
+                club_filter = request.query_params.get("club") or None
+                period_a_shots = store_fn().load_shots(
+                    scope="all", date_from=period_a[0], date_to=period_a[1], club=club_filter)
+                period_b_shots = store_fn().load_shots(
+                    scope="all", date_from=period_b[0], date_to=period_b[1], club=club_filter)
+                comparison = compare_periods(period_a_shots, period_b_shots).to_dict(orient="records")
+            except (TypeError, ValueError) as exc:
+                comparison_error = str(exc)
         return templates.TemplateResponse(request, "trends.html.jinja", {
-            "carry_fig": carry_fig, "bias_fig": bias_fig, "spread_fig": spread_fig,
-            "clubs": clubs, "sessions": int(history["session_date"].nunique()) if not history.empty else 0,
+            "rolling_fig": figures.rolling_spread(roll, gap_days=ROLLING_GAP_DAYS),
+            "scoped_summary": scoped_summary.to_dict(orient="records"),
+            "comparison": comparison,
+            "comparison_error": comparison_error,
+            "comparison_requested": comparison_requested,
+            "period_a": period_a, "period_b": period_b,
+            "period_a_from": request.query_params.get("period_a_from", ""),
+            "period_a_to": request.query_params.get("period_a_to", ""),
+            "period_b_from": request.query_params.get("period_b_from", ""),
+            "period_b_to": request.query_params.get("period_b_to", ""),
+            "rolling_window": ROLLING_WINDOW,
+            "rolling_gap_days": ROLLING_GAP_DAYS,
+            "clubs": clubs, "sessions": sessions,
             **_date_params(request), "active": "trends",
         })
 
@@ -234,33 +289,78 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
                 "alive": int((df["link_status"] == "alive").sum()) if not df.empty else 0,
                 "expired": int((df["link_status"] == "expired").sum()) if not df.empty else 0}
 
+    @app.get("/gapping", response_class=HTMLResponse)
+    def gapping_page(request: Request):
+        from ..gapping import MODES, build_gapping_view
+        params = request.query_params
+        mode = params.get("mode", "centre")
+        if mode not in MODES:
+            raise HTTPException(400, f"mode must be one of {MODES}")
+        # The club filters the view to a single lane; it is applied by
+        # build_gapping_view (after full-bag gap context), not by the loader.
+        scope, since, date_from, date_to, _ = _scope_params(request)
+        scoped = store_fn().load_shots(scope=scope, since=since,
+                                       date_from=date_from, date_to=date_to,
+                                       club=None)
+        result = build_gapping_view(scoped, mode=mode,
+                                    selected_club=params.get("club"))
+        return templates.TemplateResponse(request, "gapping.html.jinja", {
+            "result": result,
+            "mode": mode,
+            "selected": result["selected_club"] or "",
+            "clubs": result["clubs"],
+            **_date_params(request),
+            "active": "gapping",
+        })
+
     @app.get("/dispersion", response_class=HTMLResponse)
     def dispersion_page(request: Request):
-        from ..dispersion import (GLOSSARY, aim_window, aim_zone, dispersion_history,
-                                  dispersion_stats, improvement, rolling)
+        from ..dispersion import MODES as DISPERSION_MODES
+        from ..dispersion import select_mode
+        mode = request.query_params.get("mode", "all")
+        if mode not in DISPERSION_MODES:
+            raise HTTPException(400, f"mode must be one of {DISPERSION_MODES}")
         shots = load_shots_fn(request)
         if shots.empty:
             return templates.TemplateResponse(request, "empty.html.jinja", {"active": ""})
-        stats = dispersion_stats(shots)
-        hist = dispersion_history(shots)
-        roll = rolling(shots, window=20)
+        primary = select_mode(shots, mode)
         zones = _prefs(request).get("dispersion_zones")
         landing = figures.landing_overlay(
-            shots, zones=zones if zones in _ZONE_CHOICES else "68")
-        lr_fig = figures.trend_lines(hist, "lr_sigma_robust", "L/R σ (yd)") if hist["session_date"].nunique() > 1 else None
-        fb_fig = figures.trend_lines(hist, "fb_sigma_robust", "F/B σ (yd)") if hist["session_date"].nunique() > 1 else None
-        bias_fig = figures.trend_lines(hist, "bias_abs", "Bias (yd)") if hist["session_date"].nunique() > 1 else None
+            primary, zones=zones if zones in _ZONE_CHOICES else "68",
+            mode=mode, context_shots=shots if mode == "centre" else None)
+        comparison = None
+        if mode == "centre" and landing["clubs"]:
+            comparison_club = request.query_params.get("compare") or landing["default"]
+            comparison = figures.strike_comparison(shots, comparison_club)
         return templates.TemplateResponse(request, "dispersion.html.jinja", {
-            "stats": stats.to_dict(orient="records"),
-            "aim": aim_zone(shots).to_dict(orient="records"),
-            "window": aim_window(shots).to_dict(orient="records"),
+            "mode": mode,
             "landing": landing,
-            "lr_fig": lr_fig, "fb_fig": fb_fig, "bias_fig": bias_fig,
-            "rolling_fig": figures.rolling_spread(roll),
-            "summary": improvement(hist).to_dict(orient="records"),
-            "glossary": GLOSSARY,
+            "comparison": comparison,
+            "clubs": landing["clubs"],
             **_date_params(request),
             "active": "dispersion",
+        })
+
+    @app.get("/impact", response_class=HTMLResponse)
+    def impact_page(request: Request):
+        from ..impact import MODES, build_impact_view
+
+        mode = request.query_params.get("mode", "centre")
+        if mode not in MODES:
+            raise HTTPException(400, f"mode must be one of {MODES}")
+        shots = load_shots_fn(request)
+        # Keep every club in the selector even when the current exact-club
+        # filter reduces the visible dataframe to one club.
+        scope, since, date_from, date_to, _club = _scope_params(request)
+        bag = store_fn().load_shots(scope=scope, since=since,
+                                    date_from=date_from, date_to=date_to,
+                                    club=None)["club"].unique()
+        result = build_impact_view(shots, selected_club=request.query_params.get("club"),
+                                   all_clubs=bag, mode=mode)
+        return templates.TemplateResponse(request, "impact.html.jinja", {
+            "result": result,
+            **_date_params(request),
+            "active": "impact",
         })
 
     @app.get("/scrape", response_class=HTMLResponse)

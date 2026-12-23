@@ -360,7 +360,9 @@ def test_scatter_centres_use_only_plotted_pairs():
     shots = make_shots('PW', [100, 200, None], [0, None, 80])
     for fig in [figures.dispersion_scatter(shots), *figures.club_session_scatters(shots).values()]:
         assert all(t['x'] == [0] and t['y'] == [100] for t in fig['data'])
-    assert figures.distance_box(shots)['data'][0]['x'] == [100, 200]
+    carry_fig = figures.distance_box(shots)
+    dots = next(t for t in carry_fig['data'] if t.get('mode') == 'markers')
+    assert dots['x'] == [100, 200]
 
 
 def test_single_pair_is_in_fairway_view_even_with_large_side_value():

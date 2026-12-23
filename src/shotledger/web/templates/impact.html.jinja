@@ -1,0 +1,93 @@
+{% extends "base.html.jinja" %}
+{% block title %}Club-face strikes — ShotLedger{% endblock %}
+{% block content %}
+{% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% elif since %}{% set rng = rng + "&since=" + since %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
+{% set has_range = date_from or date_to or since or "" %}
+
+<div class="toolbar">
+  <b>Scope:</b>
+  <a href="/impact?mode={{ result.mode }}{{ rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
+  {% if not has_range %}<a href="/impact?mode={{ result.mode }}&scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
+</div>
+
+<div class="toolbar">
+  <b>Shots:</b>
+  <a href="/impact?mode=centre{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</a>
+  <a href="/impact?mode=all{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if result.mode == 'all' }}">All shots</a>
+  <span style="flex:1"></span>
+  <label for="impact-club">Club</label>
+  <select id="impact-club" onchange="if(this.value)location.href='/impact?mode={{ result.mode }}&club='+encodeURIComponent(this.value)+'{{ rng }}';">
+    {% for name in result.clubs %}<option value="{{ name }}" {% if name == result.club %}selected{% endif %}>{{ name }}</option>{% endfor %}
+  </select>
+</div>
+
+<h1>Where you strike the face</h1>
+<p class="muted">
+  {% if result.mode == 'centre' %}Centre strikes: contact within {{ result.centre_radius_mm | int }} mm of face centre.
+  {% else %}Every strike in scope — context for where the centre strikes sit.{% endif %}
+  One club at a time. Click a dot to open the shot.
+</p>
+
+{% if not result.summary.strikes %}
+  {% if result.summary.all_strikes %}
+    <p class="panel" role="status">No centre strikes for {{ result.club }} in this scope.
+      <a href="/impact?mode=all{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}">Show all {{ result.summary.all_strikes }} strikes</a> instead.</p>
+  {% elif result.summary.shots %}
+    <p class="panel" role="status">Impact data is unavailable for these {{ result.summary.shots }}
+      shot{% if result.summary.shots != 1 %}s{% endif %}: the impact coordinates are missing or not numeric.</p>
+  {% else %}
+    <p class="panel" role="status">No shots match this scope and club. Widen the dates or choose another club.</p>
+  {% endif %}
+{% else %}
+
+<div class="cards" aria-label="Strike summary">
+  <div class="card"><div class="num">{{ result.summary.strikes }}</div>
+    <div class="lbl">{{ 'Centre' if result.mode == 'centre' else 'All' }} strikes · {{ result.club or 'no club' }}</div></div>
+  <div class="card"><div class="num">{{ result.summary.median_offset_mm | profile_number(1) }}</div>
+    <div class="lbl">Median offset mm (heel– / toe+)</div></div>
+  <div class="card"><div class="num">{{ result.summary.median_height_mm | profile_number(1) }}</div>
+    <div class="lbl">Median height mm (low– / high+)</div></div>
+  <div class="card"><div class="num">{{ result.summary.mean_radial_mm | profile_number(1) }}</div>
+    <div class="lbl">Mean miss from centre (mm)</div></div>
+</div>
+
+<div class="panel">
+  <div class="toolbar" id="impact-toggles">
+    <button type="button" data-toggle="density"
+      {% if result.density_status != 'gated' %}disabled{% endif %}
+      title="{% if result.density_status == 'gated' %}Face density from centre strikes{% else %}Needs at least {{ result.min_density_points }} centre strikes{% endif %}">Density</button>
+    <button type="button" data-toggle="dots">Raw dots</button>
+    <button type="button" data-toggle="mode">{{ 'All shots context' if result.mode == 'centre' else 'Centre strikes only' }}</button>
+  </div>
+  <canvas id="impact-canvas" width="640" height="440" role="img"
+          aria-label="Strike density heat map on a representative {{ result.face.family or 'club' }} face for {{ result.club }}: blue where hits are rare, red where they are most frequent. Heel is left, toe is right, high is up, low is down. The face is a typical {{ result.face.width_mm | int }} by {{ result.face.height_mm | int }} millimetre {{ result.face.family or 'club' }} face, not your specific club. The solid circle marks {{ result.centre_radius_mm | int }} mm from face centre. The summary cards above give median offset, median height and mean miss distance."></canvas>
+  <p class="muted" id="impact-density-note" hidden>
+    Density is smoothed over a {{ (result.density.cell_mm if result.density else 2) | int }} mm grid
+    and clipped to the face: blue marks where hits are rare, red where they are most frequent.
+    It is visually gated: browser and accessibility release checks
+    could not be completed here.
+  </p>
+  <p class="muted">
+    <b>Representative {{ result.face.family or 'club' }} face:</b> about
+    {{ result.face.width_mm | int }} × {{ result.face.height_mm | int }} mm — the right shape for the
+    family, not your club's exact outline. Strikes outside the face are drawn as faded dots.
+    Blue is rare, red is frequent.
+    {% if result.density_status == 'sparse' %}
+      Too few centre strikes for a density to mean anything, so raw dots are shown.
+    {% endif %}
+    {% if result.mode == 'all' and result.summary.centre_strikes %}
+      {{ result.summary.centre_strikes }} of these {{ result.summary.all_strikes }} strikes are centre strikes.
+    {% endif %}
+  </p>
+</div>
+
+{% endif %}
+{% endblock %}
+{% block plots %}
+<script src="/static/impact.js"></script>
+<script>
+  const impactPayload = {{ result | tojson }};
+  const impactCanvas = document.getElementById('impact-canvas');
+  if (impactCanvas) window.initImpactMap(impactCanvas, impactPayload);
+</script>
+{% endblock %}

@@ -1,13 +1,14 @@
+import json
+
 import pytest
 from datetime import date, timedelta
 from fastapi.testclient import TestClient
 
 from shotledger.api import create_app
 from shotledger.store import Store
-from conftest import REPORT_ID
+from conftest import REPORT_ID, SHARE_URL
 
-SHARE_URL = (f"https://web-dynamic-reports.trackmangolf.com/?r={REPORT_ID}"
-             "&nd_ballType=Premium&nd_altitude=0&nd_temperature=25")
+PRIMARY_CLUBS = {"Pitching Wedge", "50 Wedge", "7 Iron", "8 Iron"}
 
 
 def make_post(payload, status=200):
@@ -24,11 +25,28 @@ def make_post(payload, status=200):
 
 
 @pytest.fixture
-def client(tmp_path, sample_report):
+def client(tmp_path, primary_report):
     def ingest_fn(url, **kwargs):
         from shotledger.ingest import ingest
         return ingest(url, data_dir=tmp_path, api_url="http://mock.local/getreport",
-                      post=make_post(sample_report))
+                      post=make_post(primary_report))
+
+    app = create_app(data_dir=tmp_path, ingest_fn=ingest_fn)
+    return TestClient(app)
+
+
+@pytest.fixture
+def full_client(tmp_path, archived_store):
+    # Dashboard over the whole raw archive: 23 reports, 429 shots. Scraping
+    # answers from the primary report, so scrape/hide/rebuild act on a real
+    # report stored among all the real ones.
+    archived_store()
+
+    def ingest_fn(url, **kwargs):
+        from shotledger.ingest import ingest
+        payload = json.loads((tmp_path / "raw" / f"{REPORT_ID}.json").read_text())
+        return ingest(url, data_dir=tmp_path, api_url="http://mock.local/getreport",
+                      post=make_post(payload))
 
     app = create_app(data_dir=tmp_path, ingest_fn=ingest_fn)
     return TestClient(app)
@@ -45,7 +63,7 @@ def test_scrape_endpoint_happy_path(client):
     body = resp.json()
     assert body["report_id"] == REPORT_ID
     assert body["shot_count"] == 40
-    assert set(body["clubs"]) == {"Pitching Wedge", "50 Wedge", "7 Iron", "8 Iron"}
+    assert set(body["clubs"]) == PRIMARY_CLUBS
 
 
 def test_scrape_endpoint_bad_url_400(client):
@@ -77,46 +95,51 @@ def test_scrape_empty_body_422(client):
     assert resp.status_code in (400, 422)
 
 
-def test_stats_and_shots_endpoints(client):
+@pytest.mark.parametrize("which", ["client", "full_client"])
+def test_stats_and_shots_endpoints(which, request):
+    client = request.getfixturevalue(which)
     post_scrape(client)
     stats = client.get("/api/stats").json()
-    assert len(stats) == 4
-    assert {"club", "shots", "longest", "avg", "middle", "avg_side", "side_stdev"} <= set(stats[0])
+    assert {"club", "shots", "carry_shots", "longest", "avg", "middle", "middle_60",
+            "shortest", "carry_p20", "carry_p80", "avg_side", "side_stdev"} <= set(stats[0])
+    assert PRIMARY_CLUBS <= {row["club"] for row in stats}
 
     shots = client.get("/api/shots").json()
-    assert len(shots) == 40
+    assert len(shots) >= 40
     seven = client.get("/api/shots?club=7 Iron").json()
-    assert len(seven) == 10
+    assert len(seven) >= 10
     latest = client.get("/api/shots?scope=latest").json()
-    assert len(latest) == 40
+    assert latest  # newest session(s) only; non-empty either way
 
     history = client.get("/api/history").json()
-    assert len(history) == 4
+    assert history
 
     reports = client.get("/api/reports").json()
-    assert reports[0]["report_id"] == REPORT_ID
+    assert any(r["report_id"] == REPORT_ID for r in reports)
 
     assert client.get("/healthz").json()["status"] == "ok"
 
 
-def test_dispersion_endpoints(client):
+@pytest.mark.parametrize("which", ["client", "full_client"])
+def test_dispersion_endpoints(which, request):
+    client = request.getfixturevalue(which)
     post_scrape(client)
     resp = client.get("/api/dispersion")
     assert resp.status_code == 200
     rows = resp.json()
-    assert len(rows) == 4
+    assert PRIMARY_CLUBS <= {row["club"] for row in rows}
     assert {"club", "middle_side_robust", "lr_sigma", "lr_sigma_robust",
             "fb_sigma", "fb_sigma_robust", "lr_sigma_pct",
             "window_lo", "window_hi"} <= set(rows[0])
     hist = client.get("/api/dispersion/history").json()
-    assert len(hist) == 4  # 4 clubs x 1 session
+    assert hist
     assert "session_date" in hist[0]
 
 
 def test_aim_zone_endpoint(client):
     post_scrape(client)
     rows = client.get("/api/dispersion/aim").json()
-    assert len(rows) == 4
+    assert len(rows) == 4  # the 4 clubs of the one stored report
     assert {"club", "aim_side_yd", "radius_68", "radius_95",
             "semi_x_95", "semi_y_95", "worst_case_from_aim_yd"} <= set(rows[0])
 
@@ -144,12 +167,45 @@ def test_dispersion_bad_scope_400(client):
     assert client.get("/api/dispersion?scope=nope").status_code == 400
 
 
+def test_dispersion_mode_scopes_and_validates(client):
+    """mode=all is the historical payload; mode=centre re-computes every
+    statistic on centre strikes only, shrinking per-club counts bag-wide."""
+    post_scrape(client)
+    everything = client.get("/api/dispersion").json()
+    same_default = client.get("/api/dispersion?mode=all").json()
+    assert everything == same_default  # backward compatible, untouched
+    centre = client.get("/api/dispersion?mode=centre").json()
+    by_club = {row["club"]: row for row in everything}
+    for row in centre:
+        assert 0 < row["shots"] <= by_club[row["club"]]["shots"]
+    assert any(row["shots"] < by_club[row["club"]]["shots"] for row in centre)
+    # the scoped rows feed the same statistics, so sigmas follow the subset
+    seven = next(r for r in centre if r["club"] == "7 Iron")
+    assert seven["side_shots"] <= by_club["7 Iron"]["side_shots"]
+    assert client.get("/api/dispersion?mode=recent").status_code == 400
+
+
+def test_api_dispersion_centre_mode_matches_the_gapping_oracle(full_client):
+    """One shared 16 mm definition across pages: the clubs the gapping API
+    counts centre strikes for are exactly the clubs the scoped dispersion API
+    reports, with the same shot counts."""
+    gapping = full_client.get("/api/gapping").json()
+    expected = {lane["club"]: len(lane["shot_ids"])
+                for lane in gapping["lanes"] if lane["shot_ids"]}
+    rows = {row["club"]: row for row in full_client.get("/api/dispersion?mode=centre").json()}
+    # Gapping requires a finite carry as well, so its clubs are a subset —
+    # every count it reports must agree shot-for-shot with the scoped filter.
+    assert set(rows) >= set(expected)
+    for club, shots in expected.items():
+        assert rows[club]["shots"] == shots, club
+
+
 def test_stats_bad_scope_400(client):
     resp = client.get("/api/stats?scope=bogus")
     assert resp.status_code == 400
 
 
-def test_scrape_archives_to_env_configured_dir(tmp_path, monkeypatch, sample_report):
+def test_scrape_archives_to_env_configured_dir(tmp_path, monkeypatch, primary_report):
     """SHOTLEDGER_ARCHIVE_DIR is what docker compose sets; scrapes must honour it."""
     archive = tmp_path / "vault"
     monkeypatch.setenv("SHOTLEDGER_ARCHIVE_DIR", str(archive))
@@ -158,7 +214,7 @@ def test_scrape_archives_to_env_configured_dir(tmp_path, monkeypatch, sample_rep
     def ingest_fn(url, **kwargs):
         from shotledger.ingest import ingest
         return ingest(url, data_dir=data_dir, api_url="http://mock.local/getreport",
-                      post=make_post(sample_report), **kwargs)
+                      post=make_post(primary_report), **kwargs)
 
     app = create_app(data_dir=data_dir, ingest_fn=ingest_fn)
     resp = TestClient(app).post("/api/reports", json={"url": SHARE_URL},
@@ -192,15 +248,19 @@ def some_ids(shots, n=2):
     return sorted(s["shot_id"] for s in shots)[:n]
 
 
-def test_hide_and_unhide_roundtrip(client):
-    shots = scraped(client)
+@pytest.mark.parametrize("which", ["client", "full_client"])
+def test_hide_and_unhide_roundtrip(which, request):
+    client = request.getfixturevalue(which)
+    scraped(client)
+    shots = [s for s in client.get("/api/shots").json() if s["report_id"] == REPORT_ID]
+    total = len(client.get("/api/shots").json())
     ids = some_ids(shots, 2)
 
     resp = client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": ids},
                        headers=H)
     assert resp.status_code == 200 and resp.json() == {"hidden": 2,
                                                        "remaining": len(shots) - 2}
-    assert len(client.get("/api/shots").json()) == len(shots) - 2
+    assert len(client.get("/api/shots").json()) == total - 2
 
     hidden = client.get(f"/api/reports/{REPORT_ID}/shots/hidden").json()
     assert {h["shot_id"] for h in hidden} == set(ids)
@@ -211,7 +271,7 @@ def test_hide_and_unhide_roundtrip(client):
     resp = client.post(f"/api/reports/{REPORT_ID}/shots/unhide", json={"shot_ids": ids},
                        headers=H)
     assert resp.json() == {"restored": 2, "visible": len(shots)}
-    assert len(client.get("/api/shots").json()) == len(shots)
+    assert len(client.get("/api/shots").json()) == total
     assert client.get(f"/api/reports/{REPORT_ID}/shots/hidden").json() == []
 
 
@@ -271,14 +331,21 @@ def test_shot_detail_endpoint(client):
     assert client.get(f"/api/shots/{REPORT_ID}/{sid}").status_code == 404
 
 
-def test_rebuild_endpoint_keeps_hidden_shots_hidden(client, tmp_path):
-    shots = scraped(client)
+@pytest.mark.parametrize("which", ["client", "full_client"])
+def test_rebuild_endpoint_keeps_hidden_shots_hidden(which, request, tmp_path):
+    client = request.getfixturevalue(which)
+    scraped(client)
+    shots = [s for s in client.get("/api/shots").json() if s["report_id"] == REPORT_ID]
+    total = len(client.get("/api/shots").json())
     ids = some_ids(shots, 3)
     client.post(f"/api/reports/{REPORT_ID}/shots/hide", json={"shot_ids": ids}, headers=H)
     resp = client.post("/api/reports/rebuild", headers=H)
     assert resp.status_code == 200
-    assert resp.json()["rebuilt"] == len(shots) - 3
-    assert len(client.get("/api/shots").json()) == len(shots) - 3
+    # rebuild republishes every archived report; the hides are honoured in both
+    assert resp.json()["rebuilt"] == total - 3
+    assert len(client.get("/api/shots").json()) == total - 3
+    assert len([s for s in client.get("/api/shots").json()
+                if s["report_id"] == REPORT_ID]) == len(shots) - 3
 
 
 def test_rebuild_endpoint_without_raw_dir(tmp_path):

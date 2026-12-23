@@ -12,66 +12,40 @@ import numpy as np
 import pandas as pd
 
 from .clubs import sort_values
+from .gapping import is_centre_strike
 from .stats import _finite_distances
 
-GLOSSARY = [
-    ("Typical carry (Middle 60)",
-     "Central carry distance: the mean after removing the shortest and longest "
-     "20% of shots. With fewer than five shots, trimming is a no-op and this is "
-     "the plain mean. It is a distance estimate, not a 68% dispersion band."),
-    ("σ (sigma / standard deviation)",
-     "Spread around the mean on one axis, in yards. A smaller value means a "
-     "tighter pattern on that axis. At least two measurements are needed."),
-    ("Middle / center of pattern",
-     "Where your shots actually land on average — not where you aim. If your middle "
-     "is left of the target line, you're hitting a pattern that starts left; aim "
-     "accordingly or fix the cause."),
-    ("1σ window (typical miss)",
-     "The range from one side standard deviation below the average side value "
-     "to one standard deviation above it."),
-    ("Left/right σ",
-     "Side-to-side spread measured perpendicular to the target line. Negative side "
-     "values are left, positive are right (right-handed player)."),
-    ("Front/back σ",
-     "Carry-distance spread along the target line — how much your strikes vary in "
-     "length, in yards."),
-    ("Raw vs robust",
-     "Raw includes every finite measurement on each axis. Robust excludes the "
-     "most distant values on each axis separately (up to 10%, with a minimum sample kept), then "
-     "recalculates spread. This differs from Typical carry (Middle 60), which trims "
-     "20% from each tail of sorted carry distances to estimate central distance. "
-     "A big gap between raw and robust suggests occasional catastrophe rather than "
-     "general looseness."),
-    ("% of carry",
-     "Dispersion divided by average carry distance. Lets a wedge and a 7-iron be "
-     "compared relative to their different carry distances."),
-    ("Rolling window",
-     "Each rolling spread averages distances from a moving centre, using the last "
-     "N shots with both measurements (default 20)."),
-    ("Aim point",
-     "Where to actually point the club: your center of pattern for that club. The "
-     "pin is where you want the ball to end up; the aim point is where your shots "
-     "start. They differ by your bias."),
-    ("1σ / 2σ per-axis spread",
-     "The ellipse extends one or two standard deviations from the centre along "
-     "each axis. It does not predict the percentage of shots that will land inside."),
-    ("Wider-axis 2σ distance",
-     "Twice the larger of the side and carry standard deviations, in yards. "
-     "Shots can finish beyond this distance."),
-    ("Wider-axis 2σ distance plus bias",
-     "The wider-axis 2σ distance plus the absolute average side offset from the target line."),
-    ("Aim window",
-     "The rectangular yard box your club has actually covered: bounded by your "
-     "most-left, most-right, shortest and longest shots with that club. Unlike the "
-     "sigma bands it makes no distribution assumption — it is exactly what you hit. "
-     "Aim at the centre of the box and the whole box is your acceptable result."),
-    ("Window vs 2σ ellipse",
-     "The window uses observed extremes. The ellipse uses the spread about each "
-     "axis mean. Neither gives an upper bound for future misses."),
-    ("How the window changes as you add shots",
-     "Adding shots to the same selection can expand the raw window if a new shot "
-     "sets an extreme. The standard deviations may increase or decrease."),
-]
+# The All shots / Centre strikes toggle shared with Gapping and Impact.
+# Dispersion's default is the plain "all shots" view the redesign asks for;
+# the centre-strike definition is gapping.CENTRE_RADIUS_MM (16 mm radial),
+# never re-declared here.
+MODES = ("centre", "all")
+DEFAULT_MODE = "all"
+
+
+def centre_strike_mask(shots: pd.DataFrame):
+    """Boolean Series (index-aligned to `shots`): True where the measured
+    impact lands within the shared 16 mm centre-strike radius.  Shots with a
+    missing or non-numeric impact pair are simply not centre strikes."""
+    if not isinstance(shots, pd.DataFrame):
+        shots = pd.DataFrame(shots)
+    return pd.Series([is_centre_strike(row) for row in shots.to_dict("records")],
+                     index=shots.index, dtype=bool)
+
+
+def select_mode(shots: pd.DataFrame, mode: str = DEFAULT_MODE) -> pd.DataFrame:
+    """Rows of `shots` kept by the page/API mode.
+
+    ``"all"`` (default) passes every shot through untouched; ``"centre"``
+    keeps only centre strikes.  An unknown mode is a caller error, matching
+    the gapping module's contract.
+    """
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}")
+    if mode == "all" or shots.empty:
+        return shots
+    return shots[centre_strike_mask(shots)]
+
 
 _MIN_ROBUST_SHOTS = 8
 
@@ -234,34 +208,78 @@ def dispersion_history(shots: pd.DataFrame) -> pd.DataFrame:
     return sort_values(df).reset_index(drop=True)
 
 
-def rolling(shots: pd.DataFrame, window: int = 20) -> pd.DataFrame:
+def rolling(shots: pd.DataFrame, window: int = 20, gap_days: int | None = 30) -> pd.DataFrame:
     """Per shot: distance from the club's rolling center, smoothed, in yd and %.
 
     'spread_yd' is the rolling mean absolute distance from the rolling middle
     (LR + FB combined as a radius); 'spread_pct' expresses it as % of rolling
-    carry so clubs of different lengths can share one chart.
+    carry so clubs of different lengths can share one chart.  A long calendar
+    absence starts a new segment: neither the centre nor the window is carried
+    across it.  ``gap_days=None`` retains the historical continuous-window
+    behaviour for API callers that explicitly want it.
     """
     if shots.empty:
         return pd.DataFrame()
-    order = [c for c in ("session_date", "shot_time") if c in shots.columns]
+    if window < 1:
+        raise ValueError("rolling window must be positive")
+    if gap_days is not None and gap_days < 0:
+        raise ValueError("rolling gap_days must be non-negative or None")
+    order = [c for c in ("session_date", "shot_time", "report_id", "shot_id")
+             if c in shots.columns]
     df = shots.sort_values(order, kind="stable").reset_index(drop=True)
     out = []
-    for club, g in df.groupby("club"):
-        pairs = landing_pairs(g)
-        side, carry = pairs["carry_side_yd"], pairs["carry_yd"]
-        mid_s = side.rolling(window, min_periods=3).mean()
-        mid_c = carry.rolling(window, min_periods=3).mean()
-        radius = np.hypot(side - mid_s, carry - mid_c)
-        spread = radius.rolling(window, min_periods=3).mean()
-        keep_cols = [c for c in ("session_date", "shot_time", "club",
-                                 "carry_side_yd", "carry_yd") if c in g.columns]
-        part = g[keep_cols].copy()
-        for key, metric in (("center_side", mid_s), ("center_carry", mid_c),
-                            ("spread_yd", spread), ("spread_pct", spread / mid_c * 100)):
-            part[key] = _r(metric.reindex(g.index).to_numpy())
-        out.append(part)
+    for club, g in df.groupby("club", sort=False):
+        g = g.sort_values(order, kind="stable") if order else g
+        g = g.copy().reset_index(drop=True)
+        segments = [g]
+        if gap_days is not None and "session_date" in g:
+            dates = pd.to_datetime(g["session_date"], errors="coerce")
+            segments = []
+            start = 0
+            previous = None
+            for pos, current in enumerate(dates):
+                if pd.isna(current):
+                    # Undated historical rows cannot establish a calendar
+                    # break; they stay attached to an adjacent segment.
+                    continue
+                if previous is not None and (current - previous).days > gap_days:
+                    # Normally pos is the first row of the new segment.  If
+                    # undated rows intervene, keep them at the start of the
+                    # new segment and never include the newly dated row in
+                    # the preceding segment.
+                    split = pos
+                    while split > start and pd.isna(dates.iloc[split - 1]):
+                        split -= 1
+                    segments.append(g.iloc[start:split])
+                    start = split
+                previous = current
+            segments.append(g.iloc[start:])
+        for segment in segments:
+            if segment.empty:
+                continue
+            pairs = landing_pairs(segment)
+            side, carry = pairs["carry_side_yd"], pairs["carry_yd"]
+            min_periods = min(3, window)
+            mid_s = side.rolling(window, min_periods=min_periods).mean()
+            mid_c = carry.rolling(window, min_periods=min_periods).mean()
+            radius = np.hypot(side - mid_s, carry - mid_c)
+            spread = radius.rolling(window, min_periods=min_periods).mean()
+            keep_cols = [c for c in ("session_date", "shot_time", "report_id", "shot_id",
+                                     "club", "carry_side_yd", "carry_yd") if c in g.columns]
+            part = segment[keep_cols].copy()
+            for key, metric in (("center_side", mid_s), ("center_carry", mid_c),
+                                ("spread_yd", spread), ("spread_pct", spread / mid_c * 100)):
+                part[key] = _r(metric.reindex(segment.index).to_numpy())
+            out.append(part)
+    if not out:
+        return pd.DataFrame()
     result = pd.concat(out)
-    return result.sort_index().reset_index(drop=True)
+    # Restore chronological/source order after calculating each segment.  The
+    # figure builder applies the same deterministic date/time/id ordering.
+    order = [c for c in ("session_date", "shot_time", "report_id", "shot_id")
+             if c in result.columns]
+    result = result.sort_values(order, kind="stable") if order else result
+    return result.reset_index(drop=True)
 
 
 def improvement(history: pd.DataFrame) -> pd.DataFrame:

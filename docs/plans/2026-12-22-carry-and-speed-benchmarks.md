@@ -37,7 +37,12 @@ At 105 mph, going from 1.40 to 1.45 adds **5.25 mph of ball speed** without a fa
 
 The [historical archive audit](2026-12-22-roadmap-deep-analysis.md) reports **median** speeds of 98.5 mph driver, 82.0 mph 7-iron, 77.2 mph PW and 73.3 mph 50° wedge. The all-history driver median is below the requested band; it can coexist with 100–105 mph swings. Neither the archive's driver smash nor its in-band shot count was available for this review. A peak, an all-history median and a mean calculated only inside the band describe different swings.
 
-As a reproducible check, parsing `tests/fixtures/sample_report.json` with `parser.parse_report` gives the following for **one report, ten shots per club**. These are sample observations, not peer benchmarks or estimates of the full archive:
+As a reproducible check, parsing the report `ac1c6c31-ba08-4a25-bcab-f33e0e9b8362`
+from the private `raw/` archive (the tests' `primary_report`, 2026-12-01) with
+`parser.parse_report` gives the following for **one report, ten shots per club**.
+The former `tests/fixtures/sample_report.json` was a copy of this report and has
+been removed. These are sample observations, not peer benchmarks or estimates of
+the full archive:
 
 | Club | Mean / median / Middle 60 carry (yd) | Median club speed (mph) | Mean smash |
 |---|---:|---:|---:|

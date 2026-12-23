@@ -63,8 +63,8 @@ def make_get(bodies):
     return get
 
 
-def scrape(tmp_path, sample_report, url=SHARE_URL):
-    return ingest(url, data_dir=tmp_path, api_url=API, post=make_post(sample_report),
+def scrape(tmp_path, primary_report, url=SHARE_URL):
+    return ingest(url, data_dir=tmp_path, api_url=API, post=make_post(primary_report),
                   mirror=False)
 
 
@@ -72,14 +72,14 @@ def scrape(tmp_path, sample_report, url=SHARE_URL):
 # the link archive
 # ---------------------------------------------------------------------
 
-def test_scrape_stores_the_share_url(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
+def test_scrape_stores_the_share_url(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
     reports = Store(tmp_path / "shotledger.db").list_reports()
     assert reports.iloc[0]["url"] == SHARE_URL
 
 
-def test_link_archive_writes_csv_and_jsonl(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
+def test_link_archive_writes_csv_and_jsonl(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
     df = archive_links(Store(tmp_path / "shotledger.db"), tmp_path)
     assert df.iloc[0]["report_id"] == REPORT_ID
     assert df.iloc[0]["url"] == SHARE_URL
@@ -92,9 +92,9 @@ def test_link_archive_writes_csv_and_jsonl(tmp_path, sample_report):
     assert json.loads(line)["report_id"] == REPORT_ID   # JSON Lines: one object per line
 
 
-def test_link_archive_backfills_when_no_url_is_stored(tmp_path, sample_report):
+def test_link_archive_backfills_when_no_url_is_stored(tmp_path, primary_report):
     """Reports scraped before URLs were kept still get a clickable link."""
-    scrape(tmp_path, sample_report)
+    scrape(tmp_path, primary_report)
     store = Store(tmp_path / "shotledger.db")
     store.upsert_report(REPORT_ID, url=None, session_date="2026-12-01", shot_count=40)
     store.set_first_seen_at(REPORT_ID, "2026-12-01T00:00:00+00:00")
@@ -113,28 +113,28 @@ def test_report_ref_rebuilds_a_share_url():
     assert "nd_altitude=0&" in url           # 42.0 → 42, like a pasted link
 
 
-def test_live_url_follows_the_reports_own_id(sample_report):
+def test_live_url_follows_the_reports_own_id(primary_report):
     """A re-shared link can carry an older id; the payload's id opens the report."""
-    assert live_share_url("https://x.test/?r=old-id", sample_report).endswith(
+    assert live_share_url("https://x.test/?r=old-id", primary_report).endswith(
         f"r={REPORT_ID}")
     # a link already carrying the report's id is kept verbatim, extras and all
-    assert live_share_url(SHARE_URL, sample_report) == SHARE_URL
+    assert live_share_url(SHARE_URL, primary_report) == SHARE_URL
 
 
-def test_live_url_of_an_activity_keeps_the_activity_param(sample_report):
-    # sample_report's canonical Id is REPORT_ID, different from the activity id in
+def test_live_url_of_an_activity_keeps_the_activity_param(primary_report):
+    # The payload's canonical Id is REPORT_ID, different from the activity id in
     # the link; the re-opened link must update the `a` it came in, not add an `r`.
-    live = live_share_url(ACTIVITY_URL, sample_report)
+    live = live_share_url(ACTIVITY_URL, primary_report)
     assert f"a={REPORT_ID}" in live and f"a={ACTIVITY_ID}" not in live
     assert "r=" not in live
     # an activity link already carrying the payload's own id is kept verbatim
-    assert live_share_url(f"https://x.test/?a={REPORT_ID}", sample_report) == (
+    assert live_share_url(f"https://x.test/?a={REPORT_ID}", primary_report) == (
         f"https://x.test/?a={REPORT_ID}")
 
 
-def test_rebuild_keeps_urls_and_link_history(tmp_path, sample_report):
+def test_rebuild_keeps_urls_and_link_history(tmp_path, primary_report):
     """The raw JSON has no URL: rebuilding must not cost you the link history."""
-    scrape(tmp_path, sample_report)
+    scrape(tmp_path, primary_report)
     store = Store(tmp_path / "shotledger.db")
     store.set_first_seen_at(REPORT_ID, "2026-11-01T00:00:00+00:00")
     store.mark_link_seen(REPORT_ID, "alive", seen_at="2026-11-02T00:00:00+00:00")
@@ -163,8 +163,8 @@ def test_old_database_gains_the_link_columns(tmp_path):
     assert set(meta["r1"]) >= {"first_seen_at", "last_seen_at", "link_status"}
 
 
-def test_check_link_records_alive_then_expired(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
+def test_check_link_records_alive_then_expired(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
     store = Store(tmp_path / "shotledger.db")
     record = build_records(store, tmp_path)[0]
     record.link_status = record.last_seen_at = None     # as if never checked
@@ -186,8 +186,8 @@ def test_expired_link_never_overwrites_a_confirmed_alive_one():
     assert record.last_seen_at == "2026-12-01T00:00:00+00:00"
 
 
-def test_merge_links_jsonl_unions_reports(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
+def test_merge_links_jsonl_unions_reports(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
     archive_links(Store(tmp_path / "shotledger.db"), tmp_path)
     mine = tmp_path / "links.jsonl"
     theirs = tmp_path / "other.jsonl"
@@ -202,9 +202,9 @@ def test_merge_links_jsonl_unions_reports(tmp_path, sample_report):
         "2026-01-05", "2026-12-01"]
 
 
-def test_archive_links_does_not_fetch_by_default(tmp_path, sample_report, monkeypatch):
+def test_archive_links_does_not_fetch_by_default(tmp_path, primary_report, monkeypatch):
     """Refreshing the link files happens after every scrape; it must stay offline."""
-    scrape(tmp_path, sample_report)
+    scrape(tmp_path, primary_report)
     monkeypatch.setattr("shotledger.archive.report_link_alive",
                         lambda *a, **k: pytest.fail("must not fetch"))
     archive_links(Store(tmp_path / "shotledger.db"), tmp_path)
@@ -274,8 +274,8 @@ def test_mirror_app_refuses_a_shell_it_cannot_rewire(tmp_path):
     assert not (tmp_path / "mirror" / "app" / "index.html").exists()
 
 
-def test_mirror_report_embeds_the_payload(tmp_path, sample_report):
-    page = mirror_report(REPORT_ID, sample_report, tmp_path, get=make_get(_bodies()))
+def test_mirror_report_embeds_the_payload(tmp_path, primary_report):
+    page = mirror_report(REPORT_ID, primary_report, tmp_path, get=make_get(_bodies()))
     assert page == tmp_path / "mirror" / f"{REPORT_ID}.html"
     html = page.read_text()
     assert f'"{REPORT_ID}"' in html
@@ -284,20 +284,19 @@ def test_mirror_report_embeds_the_payload(tmp_path, sample_report):
     assert './static/js/main.abc123.chunk.js' in html
 
 
-def test_mirror_all_writes_pages_from_raw(tmp_path, sample_report):
-    """Everything in raw/ gets a page — including history scraped before mirroring."""
-    scrape(tmp_path, sample_report)
-    # a second report dropped into raw/ only, as an archive clone would have it
-    other = dict(sample_report, Id="second-report")
-    (tmp_path / "raw" / "second.json").write_text(json.dumps(other))
+def test_mirror_all_writes_pages_from_raw(tmp_path, primary_report, archived_store):
+    """Everything in raw/ gets a page — the whole real archive, in id order."""
+    archived_store()  # stage all 23 reports' raw copies (plus their shots)
     pages = mirror_all(tmp_path, get=make_get(_bodies()))
-    assert [p.stem for p in pages] == [REPORT_ID, "second-report"]
-    assert "StrokeGroups" in pages[1].read_text()
+    assert len(pages) == 23
+    assert [p.stem for p in pages] == sorted(p.stem for p in pages)
+    assert all("StrokeGroups" in p.read_text() for p in pages)
+    assert (tmp_path / "mirror" / f"{REPORT_ID}.html") in pages
 
 
-def test_mirror_all_skips_pages_that_exist(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
-    mirror_report(REPORT_ID, sample_report, tmp_path, get=make_get(_bodies()))
+def test_mirror_all_skips_pages_that_exist(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
+    mirror_report(REPORT_ID, primary_report, tmp_path, get=make_get(_bodies()))
     assert mirror_all(tmp_path, get=make_get(_bodies())) == []
 
     rewritten = mirror_all(tmp_path, only_missing=False, get=make_get(_bodies()))
@@ -305,25 +304,25 @@ def test_mirror_all_skips_pages_that_exist(tmp_path, sample_report):
     assert "StrokeGroups" in rewritten[0].read_text()
 
 
-def test_mirror_rebuild_prefers_current_snapshot_over_old_link_copy(tmp_path, sample_report):
-    scrape(tmp_path, sample_report, url=ACTIVITY_URL)
+def test_mirror_rebuild_prefers_current_snapshot_over_old_link_copy(tmp_path, primary_report):
+    scrape(tmp_path, primary_report, url=ACTIVITY_URL)
     raw = tmp_path / 'raw'
-    (raw / f'{ACTIVITY_ID}.json').write_text(json.dumps(dict(sample_report, oldSnapshot=True)))
+    (raw / f'{ACTIVITY_ID}.json').write_text(json.dumps(dict(primary_report, oldSnapshot=True)))
     [page] = mirror_all(tmp_path, get=make_get(_bodies()))
     assert page.stem == REPORT_ID
     assert 'oldSnapshot' not in page.read_text()
 
 
-def test_all_upstream_hidden_report_still_has_session_page(tmp_path, sample_report):
-    ids = [s['Id'] for g in sample_report['StrokeGroups'] for s in g['Strokes']]
-    scrape(tmp_path, dict(sample_report, Settings={'HiddenShots': ids}), url=ACTIVITY_URL)
+def test_all_upstream_hidden_report_still_has_session_page(tmp_path, primary_report):
+    ids = [s['Id'] for g in primary_report['StrokeGroups'] for s in g['Strokes']]
+    scrape(tmp_path, dict(primary_report, Settings={'HiddenShots': ids}), url=ACTIVITY_URL)
     client = TestClient(create_app(data_dir=tmp_path))
     response = client.get(f'/report/{REPORT_ID}')
     assert ACTIVITY_URL.split('?')[0] in response.text
-    assert '2026-12-01' in response.text
+    assert '2026-12-01' in response.text  # the primary report's real session date
 
 
-def test_mirror_page_has_only_its_own_base(tmp_path, sample_report):
+def test_mirror_page_has_only_its_own_base(tmp_path, primary_report):
     """One `<base>`, and it is ours.
 
     The browser obeys the *first* base and ignores the rest, so a copied
@@ -331,7 +330,7 @@ def test_mirror_page_has_only_its_own_base(tmp_path, sample_report):
     would send every asset back to TrackMan: a mirror that looks perfect today and
     renders blank the day the link expires.
     """
-    page = mirror_report(REPORT_ID, sample_report, tmp_path, get=make_get(_bodies()))
+    page = mirror_report(REPORT_ID, primary_report, tmp_path, get=make_get(_bodies()))
     html = page.read_text()
     assert "web-dynamic-reports.trackmangolf.com" not in html
     # the only `<base` in the page is the one inside our document.write string, and
@@ -340,7 +339,7 @@ def test_mirror_page_has_only_its_own_base(tmp_path, sample_report):
     assert '"http:"' in html and '"/_mirror_app/"' in html
 
 
-def test_mirror_page_injects_in_the_order_the_app_needs(tmp_path, sample_report):
+def test_mirror_page_injects_in_the_order_the_app_needs(tmp_path, primary_report):
     """Payload, then `?r=`, then the shim, then TrackMan's bundles.
 
     Each one only works if it runs before the thing after it: the shim answers the
@@ -348,7 +347,7 @@ def test_mirror_page_injects_in_the_order_the_app_needs(tmp_path, sample_report)
     once, at startup. Appending them at the end of the body — after TrackMan's own
     `<script>` tags — would look identical and do nothing.
     """
-    page = mirror_report(REPORT_ID, sample_report, tmp_path, get=make_get(_bodies()))
+    page = mirror_report(REPORT_ID, primary_report, tmp_path, get=make_get(_bodies()))
     html = page.read_text()
     bundle = 'src="./static/js/main.abc123.chunk.js"'
     order = [html.find("window.__SHOTLEDGER_MIRROR__ = "),
@@ -376,8 +375,8 @@ def test_loader_js_answers_getreport_from_the_embedded_payload():
     assert json.dumps(sorted(REMOTE_ORIGINS.values())) in js
 
 
-def test_report_payload_path_finds_the_reports_own_id(tmp_path, sample_report):
-    scrape(tmp_path, sample_report)
+def test_report_payload_path_finds_the_reports_own_id(tmp_path, primary_report):
+    scrape(tmp_path, primary_report)
     assert report_payload_path(tmp_path, REPORT_ID).name == f"{REPORT_ID}.json"
     assert report_payload_path(tmp_path, "nope") is None
 
@@ -387,7 +386,7 @@ def test_report_payload_path_finds_the_reports_own_id(tmp_path, sample_report):
 # ---------------------------------------------------------------------
 
 @pytest.fixture
-def client(tmp_path, sample_report):
+def client(tmp_path, primary_report):
     """A dashboard whose scraping is mocked, with one report already stored.
 
     `SHOTLEDGER_MIRROR=off`: the report API is a mock, so a mirror would copy
@@ -395,7 +394,7 @@ def client(tmp_path, sample_report):
     """
     def ingest_fn(url, **kwargs):
         return ingest(url, data_dir=tmp_path, api_url=API,
-                      post=make_post(sample_report), mirror=False)
+                      post=make_post(primary_report), mirror=False)
     app = create_app(data_dir=tmp_path, ingest_fn=ingest_fn)
     test_client = TestClient(app)
     test_client.post("/api/reports", json={"url": SHARE_URL},

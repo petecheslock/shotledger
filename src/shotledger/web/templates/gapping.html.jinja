@@ -1,0 +1,156 @@
+{% extends "base.html.jinja" %}
+{% block title %}Club gapping — ShotLedger{% endblock %}
+{% block content %}
+{% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% elif since %}{% set rng = rng + "&since=" + since %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
+{% set has_range = date_from or date_to or since or "" %}
+
+<div class="toolbar">
+  <a href="/gapping?mode={{ mode }}{{ rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
+  {% if not has_range %}<a href="/gapping?mode={{ mode }}&scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
+</div>
+
+<div class="toolbar">
+  <b>Shots:</b>
+  <a href="/gapping?mode=centre{% if selected %}&club={{ selected | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if mode == 'centre' }}">Centre strikes</a>
+  <a href="/gapping?mode=all{% if selected %}&club={{ selected | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if mode == 'all' }}">All shots</a>
+  <span style="flex:1"></span>
+  <label>Club
+    <select onchange="if(this.value)location.href='/gapping?mode={{ mode }}&club='+encodeURIComponent(this.value)+'{{ rng }}';
+                     else location.href='/gapping?mode={{ mode }}{{ rng }}';">
+      <option value="">All clubs</option>
+      {% for club in clubs %}<option value="{{ club }}" {% if selected == club %}selected{% endif %}>{{ club }}</option>{% endfor %}
+    </select>
+  </label>
+</div>
+
+<div class="panel">
+  <h2>What good contact normally produces</h2>
+  <p class="muted">
+    {% if mode == 'centre' %}Median carry from centre strikes (impact within {{ result.centre_radius_mm }} mm of face centre).
+    The solid bar is where the middle of your results land; the faint tick is your
+    all-shot median for the same club{% else %}Median carry from every shot.
+    The solid bar is where the middle of your results land{% endif %}; the number to the right is the gap to the
+    club above. Click a lane for its shots.
+  </p>
+  {% if not result.lanes %}
+  <p class="muted">No visible shots in this scope. Clear dates or choose another scope.</p>
+  {% else %}
+  <div id="gapping-fig"></div>
+  {% endif %}
+</div>
+
+{% if result.lanes %}
+<div class="panel">
+  <table class="club-stats-table">
+    <tr><th class="left">Club</th><th>Centre-strike carry</th><th>Usual range</th><th>Gap</th></tr>
+    {% for lane in result.lanes %}
+    <tr style="cursor:pointer" onclick="showLaneShots('{{ lane.club }}')"
+        title="Click to see these shots">
+      <td class="left"><b>{{ lane.club }}</b></td>
+      <td><b>{{ lane.median_carry_yd | profile_number(1) }}</b> yd</td>
+      <td>{{ lane.low_carry_yd | profile_number(1) }}–{{ lane.high_carry_yd | profile_number(1) }} yd</td>
+      <td>
+        {%- if lane.gap_to_longer_yd is not none -%}
+          {{ '%+.1f' % lane.gap_to_longer_yd }} yd vs {{ loop.previtem.club if loop.previtem else 'next club up' }}
+        {%- else -%}—{%- endif -%}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}
+{% block plots %}
+{% if result.lanes %}
+<script>
+  const gappingLanes = {{ result | tojson }};
+  const laneShots = {};
+  gappingLanes.lanes.forEach(l => { laneShots[l.club] = l.shot_ids; });
+
+  const names = gappingLanes.lanes.map(l => l.club);
+  const medians = gappingLanes.lanes.map(l => l.median_carry_yd);
+  const lows = gappingLanes.lanes.map(l => l.low_carry_yd);
+  const highs = gappingLanes.lanes.map(l => l.high_carry_yd);
+  const refMedians = gappingLanes.lanes.map(l => l.all.median_carry_yd);
+  const sparse = gappingLanes.lanes.map(l => gappingLanes.mode === 'centre' && l.total_shots < 10);
+
+  const body = {
+    type: 'scatter', mode: 'markers+text', name: '',
+    x: medians, y: names, text: names, textposition: 'middle left', cliponaxis: false,
+    hovertemplate: names.map((n, i) =>
+      `${n}<br>median %{x:.1f} yd<br>middle of results ${lows[i].toFixed(1)}–${highs[i].toFixed(1)} yd` +
+      `<br>all-shot median ${refMedians[i] === null ? '—' : refMedians[i].toFixed(1)} yd<extra></extra>`),
+    customdata: gappingLanes.lanes.map(l => l.club),
+    marker: {size: 13, color: '#1f6fb2', opacity: 1, line: {width: 0}},
+  };
+  // A single club is its own lane with no gap context; no shading.
+  if (gappingLanes.lanes.length > 1)
+    body.marker.opacity = sparse.map(s => s ? 0.35 : 1);
+
+  function segmentTrace(rows, name, width, color, dash) {
+    // Null-separated polylines: each row is one horizontal segment on its lane.
+    // A row with any null (a club with no data in this mode) draws nothing.
+    const px = [], py = [];
+    rows.forEach((row, i) => {
+      if (row.some(v => v === null)) return;
+      px.push(row[0], row[1], null);
+      py.push(names[i], names[i], null);
+    });
+    return {type: 'scatter', mode: 'lines', name, x: px.slice(0, px.length - 1),
+            y: py.slice(0, py.length - 1), line: {width, color, dash},
+            hoverinfo: 'skip', showlegend: false};
+  }
+  const band = segmentTrace(highs.map((h, i) => [lows[i], h]), 'range', 14, '#8fb9dc', 'solid');
+  // In all-shots mode the lane already IS the all-shot median: no faint tick.
+  const ref = gappingLanes.mode === 'centre'
+    ? segmentTrace(refMedians.map(m => [m, m]), 'all-shot median', 2, '#9fb2c4', 'dot')
+    : null;
+
+  const gapTraces = [];
+  for (let i = 0; i < gappingLanes.lanes.length - 1; i++) {
+    const lane = gappingLanes.lanes[i];
+    if (lane.gap_to_shorter_yd === null) continue;
+    const gap = lane.gap_to_shorter_yd;
+    const y = (names[i] + names[i + 1]) / 2;
+    const color = gap >= 0 ? '#1a7f37' : '#b00020';
+    gapTraces.push({type: 'scatter', mode: 'lines', x: [medians[i + 1], medians[i]], y: [y, y],
+                    line: {width: 1, color, dash: 'dot'}, hoverinfo: 'skip', showlegend: false});
+    gapTraces.push({type: 'scatter', mode: 'text', x: [Math.max(medians[i], medians[i + 1]) + 2], y: [y],
+                    text: [`${gap >= 0 ? '+' : '−'}${Math.abs(gap).toFixed(1)}`],
+                    textfont: {size: 11, color}, hoverinfo: 'skip', showlegend: false});
+  }
+
+  const lo = Math.min(...lows.filter(v => v !== null)) - 8;
+  const hi = Math.max(...highs.filter(v => v !== null)) + 12;
+  Plotly.newPlot('gapping-fig',
+    [band, ...(ref ? [ref] : []), body, ...gapTraces],
+    {height: Math.max(240, 58 * names.length), margin: {l: 130, r: 70, t: 10, b: 40},
+     xaxis: {title: 'Carry (yd)', range: [lo, hi], zeroline: false},
+     yaxis: {autorange: 'reversed'}, showlegend: false,
+     paper_bgcolor: 'transparent', plot_bgcolor: 'transparent'},
+    {displaylogo: false});
+  document.getElementById('gapping-fig').on('plotly_click', ev => {
+    const p = ev.points && ev.points[0];
+    if (p && p.customdata) showLaneShots(p.customdata);
+  });
+
+  function showLaneShots(club) {
+    const shots = laneShots[club] || [];
+    if (!shots.length) return;
+    if (shots.length === 1) { openShotPanel(shots[0].shot_id, shots[0].report_id); return; }
+    openLaneList(club, shots);
+  }
+  function openLaneList(club, shots) {
+    const panel = document.getElementById('shot-panel');
+    const body = document.getElementById('shot-panel-body');
+    panel.hidden = false;
+    requestAnimationFrame(() => panel.classList.add('open'));
+    body.innerHTML = `<h3>${club}</h3>
+      <p class="muted" style="font-size:.8rem">${shots.length} shots in this lane — pick one.</p>
+      <table>${shots.map((s, i) =>
+        `<tr><td class="muted">#${i + 1}</td><td><a href="#" onclick="openShotPanel('${s.shot_id}','${s.report_id}');return false">open shot</a></td></tr>`
+      ).join('')}</table>`;
+  }
+</script>
+{% endif %}
+{% endblock %}

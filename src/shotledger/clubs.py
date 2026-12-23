@@ -94,6 +94,24 @@ def sort_values(frame, column="club"):
     return frame.iloc[order]
 
 
+def club_family(name):
+    """Return the club family used to choose a face shape for a club name.
+
+    ``driver``, ``fairway`` (wood/hybrid), ``iron`` and ``wedge`` each have a
+    representative face outline in the impact view. Putter and unrecognised
+    clubs deliberately return ``None`` rather than being assigned a
+    misleading substitute outline.
+    """
+    _loft, family = _loft_and_family(name)
+    return {
+        DRIVER: "driver",
+        WOOD: "fairway",
+        HYBRID: "fairway",
+        IRON: "iron",
+        WEDGE: "wedge",
+    }.get(family)
+
+
 def _loft_and_family(raw):
     # mirror pretty_club's digit→letter split so upstream spellings like
     # "50Wedge" parse as "50 Wedge"; lowercasing makes a CamelCase-only split

@@ -147,3 +147,45 @@ def test_distance_stats_keep_rows_but_only_use_finite_measurements():
     for sample in (shots, shots.iloc[:1]):
         assert pd.isna(club_stats(sample).iloc[0].side_stdev)
         assert pd.isna(club_history(sample).iloc[0].side_stdev)
+
+
+def _carries(club, values):
+    return pd.DataFrame([{"club": club, "session_date": "2026-12-01",
+                          "carry_yd": float(v), "carry_side_yd": 0.0}
+                         for v in values])
+
+
+def test_club_stats_likely_band_uses_p80_p20_at_twenty_shots():
+    stats = club_stats(_carries("7 Iron", list(range(140, 160))))
+    row = stats.set_index("club").loc["7 Iron"]
+    assert row["likely_source"] == "p20-p80"
+    assert row["likely_long"] == pytest.approx(155.2)
+    assert row["likely_short"] == pytest.approx(143.8)
+
+
+def test_club_stats_likely_band_falls_back_to_median_iqr_below_twenty_shots():
+    stats = club_stats(_carries("7 Iron", list(range(140, 152))))
+    row = stats.set_index("club").loc["7 Iron"]
+    assert row["likely_source"] == "iqr"
+    # median 145.5, half-IQR 2.75 → band 142.8–148.2 at the shipped 1 dp.
+    assert row["likely_long"] == pytest.approx(148.2)
+    assert row["likely_short"] == pytest.approx(142.8)
+
+
+def test_club_stats_likely_band_ignores_one_massive_outlier():
+    clean = list(range(150, 165))
+    with_shank = clean + [60.0]
+    a = club_stats(_carries("7 Iron", clean)).set_index("club").loc["7 Iron"]
+    b = club_stats(_carries("7 Iron", with_shank)).set_index("club").loc["7 Iron"]
+    # A lone 90-yard shank barely moves the trimmed band ends...
+    assert abs(b["likely_short"] - a["likely_short"]) < 2.0
+    assert abs(b["likely_long"] - a["likely_long"]) < 2.0
+    # ...but it would stretch the raw observed range by 90 yd.
+    assert b["shortest"] == pytest.approx(60.0)
+
+
+def test_club_stats_likely_band_needs_ten_measured_carries():
+    row = club_stats(_carries("7 Iron", list(range(150, 159)))).set_index("club").loc["7 Iron"]
+    assert row["carry_shots"] == 9
+    assert pd.isna(row["likely_long"]) and pd.isna(row["likely_short"])
+    assert row["likely_source"] == ""

@@ -2,8 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from shotledger.dispersion import (GLOSSARY, aim_zone, dispersion_history,
-                                   dispersion_stats, improvement, rolling)
+from shotledger.dispersion import (MODES, aim_zone, centre_strike_mask,
+                                   dispersion_history, dispersion_stats,
+                                   improvement, rolling, select_mode)
 
 
 def club_frame(club="7 Iron", dates=None, sides=None, carries=None, n=None):
@@ -323,15 +324,6 @@ def test_landing_rejects_unknown_zones():
         landing_overlay(landing_test_frame(), zones="everything")
 
 
-def test_glossary_covers_key_terms():
-    terms = " ".join(t.lower() for t, _ in GLOSSARY)
-    for key in ("sigma", "robust", "middle", "carry", "1σ".lower()):
-        assert key in terms
-    assert all(len(d.split()) > 5 for _, d in GLOSSARY)  # real definitions
-    assert 'per-axis spread' in terms and 'worst case' not in terms
-    assert '95% ellipse' not in terms and '95% circle' not in terms
-
-
 def test_aim_zone_circle_radius_uses_wider_axis():
     sides = [3, -3, 2, -2, 1, -1, 4, -4, 0, 0]
     carries = [150, 155, 145, 152, 148, 151, 149, 153, 147, 150]
@@ -426,3 +418,153 @@ def test_missing_summary_delta_is_null_next_to_an_observed_delta():
                        club_frame(sides=[1, 2, 3, 4], dates=['a', 'a', 'b', 'b'])])
     rows = improvement(dispersion_history(shots)).to_dict('records')
     assert rows[0]['lr_change_yd'] == 0 and rows[1]['lr_change_yd'] is None
+
+
+# ---------------------------------------------------------------------------
+# Shared strike toggle (All shots / Centre strikes)
+# ---------------------------------------------------------------------------
+
+def test_mode_constants_match_the_shared_gapping_definition():
+    """The toggle is one definition, not three: dispersion borrows the 16 mm
+    radial centre-strike rule and the ('centre', 'all') modes from gapping."""
+    from shotledger import gapping, impact
+
+    assert MODES == gapping.MODES == impact.MODES == ("centre", "all")
+    from shotledger.gapping import CENTRE_RADIUS_MM
+    from shotledger.figures import landing_overlay
+
+    assert CENTRE_RADIUS_MM == 16
+    assert landing_overlay(pd.DataFrame(), mode="centre")["centre_radius_mm"] == 16
+
+
+def strike_frame():
+    """Ten shots: impacts at 10, 16 (inclusive), 16.1 and 30 mm radially,
+    plus missing and non-numeric pairs — none of those is a centre strike."""
+    sides = [1, 2, -1, 0, 3, -2, 1, 0, 2, -3]
+    carries = [150, 152, 148, 151, 149, 153, 147, 155, 150, 149]
+    impacts = [(0.010, 0.0), (0.0, 0.016), (0.010, 0.010), (0.0, 0.030),
+               (None, 0.01), ("x", 0.0)] + [(0.005, 0.0)] * 4
+    df = club_frame(sides=sides, carries=carries)
+    df["impact_offset"] = [o for o, _ in impacts]
+    df["impact_height"] = [h for _, h in impacts]
+    return df
+
+
+def test_centre_strike_mask_is_inclusive_radial_and_pair_safe():
+    mask = centre_strike_mask(strike_frame())
+    # 10 mm, 16 mm (inclusive) and the 14.1 mm corner stay in; the 30 mm
+    # miss, the missing and the non-numeric pairs stay out
+    assert mask.tolist() == [True, True, True, False, False, False,
+                             True, True, True, True]
+    assert list(mask.index) == list(strike_frame().index)
+
+
+def test_select_mode_filters_rows_and_rejects_unknown_modes():
+    shots = strike_frame()
+    assert select_mode(shots, "all") is shots
+    kept = select_mode(shots, "centre")
+    assert len(kept) == int(centre_strike_mask(shots).sum()) == 7
+    assert (kept["impact_height"].astype(float) <= 0.016).all()
+    with pytest.raises(ValueError):
+        select_mode(shots, "recent")
+    assert select_mode(pd.DataFrame(), "centre").empty
+
+
+def landing_mode_frame():
+    """Two clubs; half the shots of each are centre strikes pushed 8 yd
+    right, half are off-centre strikes near the target.  Carries alternate
+    ±2 yd so a repinned pattern has visible spread."""
+    frames = []
+    for club, base in (("Driver", 250.0), ("7 Iron", 150.0)):
+        n = 12
+        df = club_frame(club=club, n=n,
+                        sides=[8 if i % 2 else -1 for i in range(n)],
+                        carries=[base + (8 if i % 2 else 0) + (2 if i % 4 == 1 else -2)
+                                 for i in range(n)])
+        df["impact_offset"] = [0.008 if i % 2 else 0.030 for i in range(n)]
+        df["impact_height"] = [0.0 if i % 2 else -0.020 for i in range(n)]
+        frames.append(df)
+    return pd.concat(frames, ignore_index=True)
+
+
+def test_landing_overlay_centre_mode_filters_and_repins():
+    from shotledger.figures import landing_overlay
+
+    shots = landing_mode_frame()
+    result = landing_overlay(shots, mode="centre")
+    assert result["mode"] == "centre"
+    dots = next(t for t in result["figure"]["data"]
+                if t["name"] == "Driver" and t.get("customdata"))
+    assert len(dots["x"]) == 6  # only the centre strikes of each club
+    # the map re-pins to the centre strikes: their shifted pattern rides 0
+    seven = shots[shots["club"] == "Driver"]
+    centre = seven[centre_strike_mask(seven)]
+    expected = sorted(round(float(c) - float(centre["carry_yd"].mean()), 2)
+                      for c in centre["carry_yd"])
+    assert sorted(dots["y"]) == expected
+    assert min(expected) < 0 < max(expected)
+
+
+def test_landing_overlay_centre_mode_ships_hidden_all_shot_context():
+    from shotledger.figures import landing_overlay
+
+    shots = landing_mode_frame()
+    result = landing_overlay(shots, mode="centre", context_shots=shots)
+    context = [t for t in result["figure"]["data"]
+               if (t["name"] or "").endswith("all shots")]
+    assert context, "centre mode with context must ship the faint all-shot set"
+    assert all(t["visible"] is False for t in context)
+    # every context trace rides its club's legendgroup, so chip selection
+    # reveals/hides it with the pattern (the JS keys on the name suffix)
+    for t in context:
+        assert t["legendgroup"] in ("Driver", "7 Iron")
+    scatter = [t for t in context if t["mode"] == "markers" and len(t["x"]) > 1]
+    assert sum(len(t["x"]) for t in scatter) == 24  # all 12+12 paired shots
+    # the all-shots marker sits at the all-shot median, shifted onto the pin
+    markers = [t for t in context if len(t["x"]) == 1]
+    assert len(markers) == 2
+    for marker in markers:
+        seven = shots[shots["club"] == marker["legendgroup"]]
+        centre = seven[centre_strike_mask(seven)]
+        assert marker["y"][0] == pytest.approx(
+            float(seven["carry_yd"].median()) - float(centre["carry_yd"].mean()),
+            abs=0.02)
+
+
+def test_landing_overlay_all_mode_has_no_context_and_rejects_bad_modes():
+    from shotledger.figures import landing_overlay
+
+    shots = landing_mode_frame()
+    result = landing_overlay(shots, context_shots=shots)  # default mode=all
+    assert result["mode"] == "all"
+    assert not [t for t in result["figure"]["data"]
+                if (t["name"] or "").endswith("all shots")]
+    with pytest.raises(ValueError):
+        landing_overlay(shots, mode="misses")
+
+
+def test_strike_comparison_overlays_both_patterns_for_one_club():
+    from shotledger.figures import strike_comparison
+
+    shots = landing_mode_frame()
+    result = strike_comparison(shots, "7 Iron")
+    summary = result["summary"]
+    seven = shots[shots["club"] == "7 Iron"]
+    centre = seven[centre_strike_mask(seven)]
+    assert summary["all_shots"] == 12 and summary["centre_shots"] == 6
+    assert summary["all_median_carry_yd"] == pytest.approx(
+        float(seven["carry_yd"].median()), abs=0.06)
+    assert summary["centre_median_carry_yd"] == pytest.approx(
+        float(centre["carry_yd"].median()), abs=0.06)
+    assert summary["median_carry_diff_yd"] == pytest.approx(
+        summary["centre_median_carry_yd"] - summary["all_median_carry_yd"], abs=0.12)
+    names = [t["name"] for t in result["figure"]["data"]]
+    assert "All shots" in names and "Centre strikes" in names
+    all_trace = next(t for t in result["figure"]["data"] if t["name"] == "All shots")
+    assert len(all_trace["x"]) == 12
+    # dots click through to the shot card
+    assert all_trace["customdata"][0][0] and all_trace["customdata"][0][1]
+    # a club nobody hit compares nothing
+    assert strike_comparison(shots, "Putter") is None
+    import json
+    json.dumps(result, allow_nan=False)

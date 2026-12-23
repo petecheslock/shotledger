@@ -5,7 +5,9 @@ import pytest
 
 from shotledger.store import Store
 
-# minimal synthetic shot rows
+# Minimal synthetic rows for the pure store plumbing (date/scope filters,
+# schema migration): no real session data is needed for those, and every
+# behaviour that touches report content is covered against the raw archive.
 def shot(shot_id, club="7 Iron", date="2026-12-01", carry=150.0, side=0.0,
          report="r1", spin=5000.0, club_speed=90.0):
     return {
@@ -127,9 +129,9 @@ def test_append_skips_missing_club_speed(store, bad_speed):
     assert store.load_shots().iloc[0]["club_speed_mph"] == 90.0
 
 
-def test_unhide_does_not_restore_shot_with_missing_speed(store, sample_report, raw_dir):
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+def test_unhide_does_not_restore_shot_with_missing_speed(store, primary_report, raw_dir):
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     sid = rows[0]["shot_id"]
     store.hide_shots(rid, [sid])
@@ -142,11 +144,11 @@ def test_unhide_does_not_restore_shot_with_missing_speed(store, sample_report, r
     assert store.visible_shot_count(rid) == len(rows) - 1
 
 
-def test_rebuild_skips_nan_club_speed(tmp_path, sample_report):
+def test_rebuild_skips_nan_club_speed(tmp_path, primary_report):
     """A club speed of NaN causes the shot to be skipped on rebuild."""
     raw = tmp_path / "raw"
     raw.mkdir()
-    report = json.loads(json.dumps(sample_report))  # deep copy: NaN as float survives
+    report = json.loads(json.dumps(primary_report))  # deep copy: NaN as float survives
     first_id = report["StrokeGroups"][0]["Strokes"][0]["Id"]
     report["StrokeGroups"][0]["Strokes"][0]["Measurement"]["ClubSpeed"] = float("nan")
     # write the raw JSON the way TrackMan's API does it: a bare NaN literal
@@ -196,17 +198,18 @@ import json
 
 
 @pytest.fixture
-def raw_dir(tmp_path, sample_report):
-    """data/raw with the real fixture, like a scraped report."""
+def raw_dir(tmp_path, primary_report):
+    """data/raw holding the real report, exactly as a scrape left it."""
     d = tmp_path / "raw"
     d.mkdir()
-    (d / f"{sample_report['Id']}.json").write_text(json.dumps(sample_report))
+    (d / f"{primary_report['Id']}.json").write_text(json.dumps(primary_report))
     return d
 
 
-def fixture_rows(sample_report):
+def report_rows(primary_report):
+    """The archive report parsed into shot rows (all 40 importable)."""
     from shotledger.parser import parse_report
-    return parse_report(sample_report, ball_type="Premium", altitude=0.0, temperature=25.0)
+    return parse_report(primary_report, ball_type="Premium", altitude=0.0, temperature=25.0)
 
 
 def seed(store, rows, rid):
@@ -215,9 +218,9 @@ def seed(store, rows, rid):
     store.append_shots(rows)
 
 
-def test_hide_removes_rows_and_tombstones(store, sample_report):
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+def test_hide_removes_rows_and_tombstones(store, primary_report):
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     ids = sorted(r["shot_id"] for r in rows)[:3]
 
@@ -229,9 +232,9 @@ def test_hide_removes_rows_and_tombstones(store, sample_report):
         assert store.shot_row(rid, sid) is None
 
 
-def test_hide_is_idempotent(store, sample_report):
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+def test_hide_is_idempotent(store, primary_report):
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     ids = sorted(r["shot_id"] for r in rows)[:2]
     store.hide_shots(rid, ids)
@@ -240,10 +243,10 @@ def test_hide_is_idempotent(store, sample_report):
     assert store.visible_shot_count(rid) == len(rows) - 2
 
 
-def test_append_skips_tombstoned_rows(store, sample_report):
+def test_append_skips_tombstoned_rows(store, primary_report):
     """Re-scrape / re-append must never resurrect a hidden shot."""
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     ids = sorted(r["shot_id"] for r in rows)[:4]
     store.hide_shots(rid, ids)
@@ -252,9 +255,9 @@ def test_append_skips_tombstoned_rows(store, sample_report):
     assert len(store.hidden_shots(rid)) == 4
 
 
-def test_rebuild_from_raw_respects_tombstones(store, sample_report, raw_dir):
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+def test_rebuild_from_raw_respects_tombstones(store, primary_report, raw_dir):
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     ids = sorted(r["shot_id"] for r in rows)[:2]
     store.hide_shots(rid, ids)
@@ -264,9 +267,9 @@ def test_rebuild_from_raw_respects_tombstones(store, sample_report, raw_dir):
     assert store.list_reports().iloc[0]["shot_count"] == len(rows) - 2
 
 
-def test_unhide_restores_exact_rows(store, sample_report, raw_dir):
-    rid = sample_report["Id"]
-    rows = fixture_rows(sample_report)
+def test_unhide_restores_exact_rows(store, primary_report, raw_dir):
+    rid = primary_report["Id"]
+    rows = report_rows(primary_report)
     seed(store, rows, rid)
     ids = sorted(r["shot_id"] for r in rows)[:3]
     original = {r["shot_id"]: r for r in rows if r["shot_id"] in ids}
@@ -285,16 +288,16 @@ def test_unhide_restores_exact_rows(store, sample_report, raw_dir):
             assert abs(float(got[key]) - float(value)) < 1e-9, (sid, key)
 
 
-def test_unhide_unknown_shot_raises(store, sample_report, raw_dir):
-    rid = sample_report["Id"]
-    seed(store, fixture_rows(sample_report), rid)
+def test_unhide_unknown_shot_raises(store, primary_report, raw_dir):
+    rid = primary_report["Id"]
+    seed(store, report_rows(primary_report), rid)
     with pytest.raises(ValueError, match="not found"):
         store.unhide_shots(rid, ["not-a-shot"], raw_dir.parent)
 
 
-def test_unhide_failure_keeps_tombstone_and_can_retry(store, sample_report, raw_dir):
-    rid = sample_report['Id']
-    rows = fixture_rows(sample_report)
+def test_unhide_failure_keeps_tombstone_and_can_retry(store, primary_report, raw_dir):
+    rid = primary_report['Id']
+    rows = report_rows(primary_report)
     sid = rows[0]['shot_id']
     seed(store, rows, rid)
     store.hide_shots(rid, [sid])
@@ -310,13 +313,13 @@ def test_unhide_failure_keeps_tombstone_and_can_retry(store, sample_report, raw_
     assert store.unhide_shots(rid, [sid], raw_dir.parent) == 1
 
 
-def test_no_payload_id_uses_archive_key_even_after_unhide(store, sample_report, raw_dir):
-    rid = sample_report['Id']
-    payload = dict(sample_report)
+def test_no_payload_id_uses_archive_key_even_after_unhide(store, primary_report, raw_dir):
+    rid = primary_report['Id']
+    payload = dict(primary_report)
     del payload['Id']
     (raw_dir / f'{rid}.json').write_text(json.dumps(payload))
     # Older imports wrote a blank report_id on all of these shots.
-    store.append_shots(fixture_rows(payload))
+    store.append_shots(report_rows(payload))
     sid = payload['StrokeGroups'][0]['Strokes'][0]['Id']
     assert store.rebuild_from_raw(raw_dir) == 40
     store.hide_shots(rid, [sid])
@@ -324,9 +327,9 @@ def test_no_payload_id_uses_archive_key_even_after_unhide(store, sample_report, 
     assert set(store.load_shots()['report_id']) == {rid}
 
 
-def test_rebuild_migrates_only_unambiguous_blank_key_tombstones(store, sample_report, raw_dir):
-    rid = sample_report['Id']
-    payload = dict(sample_report)
+def test_rebuild_migrates_only_unambiguous_blank_key_tombstones(store, primary_report, raw_dir):
+    rid = primary_report['Id']
+    payload = dict(primary_report)
     del payload['Id']
     (raw_dir / f'{rid}.json').write_text(json.dumps(payload))
     strokes = payload['StrokeGroups'][0]['Strokes']
@@ -342,9 +345,9 @@ def test_rebuild_migrates_only_unambiguous_blank_key_tombstones(store, sample_re
         assert store.hidden_shots('other').empty
 
 
-def test_unhide_without_raw_json_raises(store, sample_report):
-    rid = sample_report["Id"]
-    seed(store, fixture_rows(sample_report), rid)
+def test_unhide_without_raw_json_raises(store, primary_report):
+    rid = primary_report["Id"]
+    seed(store, report_rows(primary_report), rid)
     store.hide_shots(rid, ["a"])
     with pytest.raises(FileNotFoundError):
         store.unhide_shots(rid, ["a"], store.db_path.parent)  # no raw/ here
@@ -413,16 +416,16 @@ def test_legacy_since_overrides_all_and_unknown_alias_is_rejected(store):
         store.load_shots(scope="all-time")
 
 
-def test_unusable_archive_cannot_erase_last_valid_snapshot(tmp_path, sample_report):
+def test_unusable_archive_cannot_erase_last_valid_snapshot(tmp_path, primary_report):
     import json
 
     raw = tmp_path / "raw"
     raw.mkdir()
-    path = raw / f"{sample_report['Id']}.json"
-    path.write_text(json.dumps(sample_report))
+    path = raw / f"{primary_report['Id']}.json"
+    path.write_text(json.dumps(primary_report))
     store = Store(tmp_path / "shotledger.db")
     assert store.rebuild_from_raw(raw) == 40
-    path.write_text(json.dumps({"Id": sample_report['Id'], "StrokeGroups": [{"Club": "PW"}]}))
+    path.write_text(json.dumps({"Id": primary_report['Id'], "StrokeGroups": [{"Club": "PW"}]}))
     with pytest.raises(ValueError, match="snapshot"):
         store.rebuild_from_raw(raw)
-    assert store.visible_shot_count(sample_report["Id"]) == 40
+    assert store.visible_shot_count(primary_report["Id"]) == 40

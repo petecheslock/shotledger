@@ -1,0 +1,26 @@
+<div class="club-stats-scroll">
+<table class="club-stats-table">
+  <thead>
+    <tr>
+      <th class="left">Club</th>
+      <th>Shots</th>
+      <th>Longest carry<br><span class="muted">yd</span></th>
+      <th>{{ middle_60_label }}<br><span class="muted">yd</span></th>
+      <th>p20–p80 carry<br><span class="muted">yd</span></th>
+      <th>Likely range<br><span class="muted">yd</span></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in stats %}
+    <tr>
+      <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}{% if club_query %}?{{ club_query | e }}{% endif %}">{{ row.club }}</a></td>
+      <td>{{ row.shots }}</td>
+      <td>{{ row.longest }}</td>
+      <td>{{ row.middle_60 }}</td>
+      <td>{% if row.carry_shots >= carry_band_min_shots %}{{ row.carry_p20 }} – {{ row.carry_p80 }}{% else %}—{% endif %}</td>
+      <td>{% if row.likely_source %}{{ row.likely_short | round(0) | int }} to {{ row.likely_long | round(0) | int }}{% if row.likely_source == "iqr" %}<span class="muted" title="Estimated from median ± half interquartile range (10–19 measured carries)"> est.</span>{% endif %}{% else %}—{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>

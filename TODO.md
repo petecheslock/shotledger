@@ -5,13 +5,13 @@
 | Order | Deliverable | Ready when |
 |---|---|---|
 | Done | Correct the dispersion labels | Both maps now label 1σ/2σ per-axis spread. Existing API and preference keys remain compatible. |
-| 2 | **4. Carry by club** | Overview and Report show the same finite carries, count, range and Typical carry as the table; sparse clubs remain readable. |
-| 3 | **10. Personal strike profile and gapping** | Show what near-centre contact produces for each club over time; verify examples against remembered strikes, then calculate adjacent gaps. Speed and handicap are context only. |
-| 4 | **6. Trends** | Show descriptive changes by club and period, shot counts **and** practice dates. Defer statistical improvement verdicts. |
-| 5 | **9. Impact** | Verify coordinates and missing-data counts with dots first; release density only after checking browser rendering and installed assets. |
+| Done | **4. Carry by club** | Overview and Report show the same finite carries, count, range and Typical carry as the table; sparse clubs remain readable. |
+| Done | **10. Personal strike profile and gapping** | Contact-first radial profiles, outcomes over time, missing-impact counts, period comparisons, shot details and adjacent gaps are implemented. Speed and handicap are context only. Personal remembered-shot recall remains a validation follow-up because no labels are stored. |
+| Done | **6. Trends** | Pooled rolling views use calendar dates and gap breaks; explicit disjoint ranges compare the same per-club metrics with shot counts and distinct practice dates. Only observed changes are reported. |
+| 5 | **9. Impact — raw release complete; density blocked** | Raw dots on a neutral millimetre grid, conversion/orientation evidence, missing counts, summaries and API are implemented. Shot details open by selecting a dot; no individual-shot table. Do not release density until browser and accessibility checks can be completed. |
 | 6 | **7. Chat** | Demonstrate one complete read-only question → tool → result → answer on the intended endpoint before building the UI. |
 
-**Closed:** 1–3 (ordering, terminology, date scope), 5 (map controls), 8 (accepted equal-scale layout). The dispersion label correction is independent of the layout decision.
+**Closed:** 1–4 (ordering, terminology, date scope, carry lanes), 5 (map controls), 6 (descriptive pooled Trends and explicit period comparisons), 8 (accepted equal-scale layout), 10 (contact-first strike profile and gapping; personal recall validation remains documented as a follow-up). The dispersion label correction is independent of the layout decision.
 
 [Implementation review: evidence, sequence and release checks](docs/plans/2026-12-22-implementation-review.md) · [Current gapping contract and fixture results](docs/plans/2026-12-22-well-struck-gapping-design.md#current-build-contract)
 
@@ -44,8 +44,8 @@ with reasoning is at the bottom.
 >   file as a stale hint, not a location.
 >
 
-> **Current status:** items 1, 2, and 3 are done; item 5 is done in substance;
-> items 4, 6, and 7 are not implemented. Item 8 remains open only
+> **Current status:** items 1, 2, 3, 4, and 6 are done; item 5 is done in
+> substance; item 7 is not implemented. Item 8 remains open only
 > if the originally proposed tall vertical corridor is still wanted—the current
 > implementation instead uses a rotated horizontal map with equal axis scaling.
 > Item 9 (club-face impact heatmap) has completed research and design; it is not
@@ -72,12 +72,12 @@ with reasoning is at the bottom.
 >   across 2026-01-15, 2026-06-15, and 2026-12-01 for isolated API testing. The
 >   project's real data directory was not modified.
 >   **2026-12-22: `/tmp/shotledger-sample/` no longer existed** (`/tmp` is
->   ephemeral). **Resolved** — `tests/make_sample_db.py` is now committed and
->   rebuilds it on demand: `python tests/make_sample_db.py /tmp/shotledger-sample`
->   then `SHOTLEDGER_DATA_DIR=/tmp/shotledger-sample shotledger serve`. It
->   deliberately reproduces the awkward shape of the real database (uneven
->   sessions, one-shot sessions, a six-month gap, clubs missing from sessions,
->   ~6% missing impact data) rather than a tidy grid.
+>   ephemeral). **Resolved 2026-12-23 — fixtures removed entirely.** The
+>   synthetic generator (`tests/make_sample_db.py`), the public fixture copy
+>   (`sample_report.json`) and `tests/fixtures/` are gone. Tests run directly
+>   against the private raw archive via `tests/raw_archive.py` (23 reports,
+>   429 shots, sha256-verified against `tests/raw_archive_manifest.json`), and
+>   the live database is rebuilt only from `raw/` (`store.rebuild_from_raw`).
 >
 > ### Verification still needed
 >
@@ -448,10 +448,10 @@ with reasoning is at the bottom.
   touching every consumer.
 
 - [ ] **4. Redesign "Carry distance by club" so the spread and key values read at a glance**
-  > 2026-12-22: **NOT IMPLEMENTED.** `figures.distance_box()` is still the original
-  > box plot plus raw-shot overlay. There are no percentile helpers, p20/p80
-  > interval fields, range/band/tick encoding, direct value annotations, or direct
-  > figure-structure tests. Item 2's terminology is settled and can be reused.
+  > 2026-12-22: **IMPLEMENTED.** `figures.distance_box()` now draws per-club lanes
+  > with every finite carry, observed range, finite-count labels, Typical carry
+  > from five shots, and p20–p80 bands from 20 shots. The shared finite-carry
+  > summary feeds the chart, tables and API; boundary and page tests cover it.
   >
   > **2026-12-22 (second pass): the plan is well supported by published guidance.**
   > Box plots need roughly **20+ observations per group** before quartiles and
@@ -695,11 +695,12 @@ with reasoning is at the bottom.
   conflict with the Trends work (but see pairing note with item 8).
 
 - [ ] **6. Trends redesign: improvement-focused, pooled chronological views**
-  > 2026-12-22: **NOT IMPLEMENTED.** Trends still renders three sparse per-session
-  > `trend_lines()` charts. Dispersion still contains its per-session σ/bias panels
-  > and first-half/second-half improvement summary. The pooled rolling-spread chart
-  > exists there too, but uses chronological shot index rather than dates; bounded
-  > period comparisons and bootstrap/significance analysis have not been added.
+  > 2026-12-22: **IMPLEMENTED as descriptive Trends.** The pooled rolling view
+  > now lives on Trends with calendar dates, warm-up/missing-value gaps and
+  > 30-day absence breaks. Explicit disjoint periods compare the same per-club
+  > metrics with shot counts, finite counts and distinct practice dates. The
+  > duplicated Dispersion time-series panels were removed after their readings
+  > moved; no statistical improvement/bootstrap verdict was added.
   >
   > **2026-12-22 (second pass) — STATISTICS GATE RESOLVED: pooled shot-level only.**
   > Mann–Kendall needs a minimum of 4 points, is marginal at 5, and guidance
@@ -1155,11 +1156,17 @@ with reasoning is at the bottom.
 
 ## Planned features
 
-- [ ] **10. Well-struck iron gapping analysis** — isolate shots that meet the
-  owner's strike, club-speed and smash-factor criteria, then show the carry
-  gapping those shots actually produce. This is a **new, separate analysis
-  view**, not another series, column or overlay in the existing graphs/tables.
-  > 2026-12-22: **RESEARCHED / NOT IMPLEMENTED.** Owner decisions: use a
+- [x] **10. Well-struck iron gapping analysis** — implemented as the contact-first
+  personal strike profile in `gapping.py`, `/api/gapping`, and `/gapping`.
+  The historical criteria below are retained for research context; the current
+  contract at the top of this file and in the design document governs behavior.
+  Personal remembered-shot recall validation remains a follow-up because the
+  archive has no such labels.
+  > Historical description: isolate shots that meet the
+  > owner's strike, club-speed and smash-factor criteria, then show the carry
+  > gapping those shots actually produce. This was a **new, separate analysis
+  > view**, not another series, column or overlay in the existing graphs/tables.
+  > 2026-12-22: **IMPLEMENTED under the current contact-first contract.** Owner decisions: use a
   > ±5 mm centre-face tolerance in both directions, and include the 50° wedge
   > alongside the 5-iron through PW. The 50° wedge still needs an estimated
   > club-speed range before it can qualify shots; do not invent one from the
@@ -1406,7 +1413,16 @@ with reasoning is at the bottom.
   complete 50° wedge implementation is its estimated club-speed range.
 
 - [ ] **9. Club-face impact-location heatmap**
-  > 2026-12-22: **RESEARCH AND DESIGN COMPLETE; NOT IMPLEMENTED.** Implement as a
+  > 2026-12-22 implementation update: the raw-dot release is implemented with
+  > `/impact`, `/api/impact`, exact counts, summaries, orientation metadata and a
+  > semantic shot list. **No density/KDE heatmap ships.** No browser or browser
+  > automation runtime was available and the npm registry was blocked, so the
+  > required browser and interactive accessibility checks could not be performed.
+  > Wheel contents and static assets from an isolated installed wheel were
+  > verified successfully. Complete those browser/accessibility gates before
+  > adding density.
+  >
+  > Original research: **RESEARCH AND DESIGN COMPLETE.** Implement as a
   > dedicated **Impact** page using the existing scoped shot query. No SQLite
   > schema change, re-scrape, Python plotting dependency, or new JavaScript package
   > is required. The agreed design is: original generic club-face SVG artwork,

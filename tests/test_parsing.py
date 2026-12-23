@@ -2,7 +2,7 @@ import pytest
 
 from shotledger.units import mps_to_mph, m_to_yd
 from shotledger.urlutil import parse_share_url, ReportRef
-from conftest import SHARE_URL, ACTIVITY_URL, ACTIVITY_ID
+from conftest import REPORT_ID, SHARE_URL, ACTIVITY_URL, ACTIVITY_ID
 
 
 def test_meters_to_yards():
@@ -20,7 +20,7 @@ def test_mps_to_mph():
 def test_parse_share_url_extracts_id_and_normalization():
     ref = parse_share_url(SHARE_URL)
     assert isinstance(ref, ReportRef)
-    assert ref.report_id == "00000000-0000-4000-8000-000000000000"
+    assert ref.report_id == REPORT_ID
     assert ref.ball_type == "Premium"
     assert ref.altitude == 0.0
     assert ref.temperature == 25.0

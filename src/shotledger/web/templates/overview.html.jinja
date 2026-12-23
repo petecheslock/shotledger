@@ -25,23 +25,17 @@
   <p class="muted">No shots match this scope or date range — widen it or
   <b>Clear</b> the dates above.</p>
   {% else %}
-  <table>
-    <tr><th class="left">Club</th><th>Shots</th><th>Measured carry / side</th><th>Longest</th><th>Mean carry</th><th>Median carry</th>
-        <th>{{ middle_60_label }}</th><th>Shortest</th><th>Trimmed mean side (Middle 60)</th><th>Side σ</th><th>Left</th><th>Right</th></tr>
-    {% for row in stats %}
-    <tr>
-      <td class="left"><a class="clublink" href="/club/{{ row.club | urlencode }}{% if club_query %}?{{ club_query | e }}{% endif %}">{{ row.club }}</a></td>
-      <td>{{ row.shots }}</td><td>{{ row.carry_shots }} / {{ row.side_shots }}</td><td>{{ row.longest }}</td><td>{{ row.avg }}</td>
-      <td>{{ row.middle }}</td><td>{{ row.middle_60 }}</td><td>{{ row.shortest }}</td>
-      <td>{{ row.avg_side }}</td><td>{{ row.side_stdev }}</td><td>{{ row.left }}</td><td>{{ row.right }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-  <p class="muted">Side: − left / + right of target (yd). {{ middle_60_explanation }}</p>
+  {% include "_club_stats_table.html.jinja" %}
+  <p class="muted">Distances are yards. {{ middle_60_explanation }}
+  {{ spread_explanation }}
+  Shots counts all visible rows. Longest is the maximum finite carry; the p20–p80 band requires at least
+  {{ carry_band_min_shots }} finite carries. Other observed-range details remain on the club detail page;
+  individual carries and dispersion patterns are shown in the charts below.</p>
   {% endif %}
 </div>
 {% if distance_fig %}
-<div class="panel"><h2>Carry distance by club</h2><div id="distance-fig"></div></div>
+<div class="panel"><h2>Carry distance by club</h2><div id="distance-fig"></div>
+  <p class="muted">{{ carry_chart_explanation }}</p></div>
 {% endif %}
 {% if stats %}
 {% set fig_id = "fairway-fig" %}{% set clubs_id = "fairway-clubs" %}{% set zones_id = "fairway-zones" %}
@@ -50,7 +44,15 @@
 {% endblock %}
 {% block plots %}
 {% if distance_fig %}
-<script>renderFig("distance-fig", {{ distance_fig | tojson }});</script>
+<script>
+  renderFig("distance-fig", {{ distance_fig | tojson }});
+  document.getElementById("distance-fig").on("plotly_click", ev => {
+    const point = ev.points && ev.points[0];
+    if (point && point.customdata && point.customdata[0] && point.customdata[1]) {
+      openShotPanel(point.customdata[0], point.customdata[1]);
+    }
+  });
+</script>
 {% endif %}
 {% if fairway and fairway.clubs %}
 <script>renderFairway("fairway-fig", "fairway-clubs", "fairway-zones", {{ fairway | tojson }});</script>

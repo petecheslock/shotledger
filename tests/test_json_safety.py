@@ -74,6 +74,7 @@ def test_rolling_chart_preserves_missing_shot_positions_and_handles_no_pairs():
     frame = pd.DataFrame({'session_date': ['2026-11-01'] * 8, 'club': ['PW'] * 8,
                           'carry_side_yd': [0, 1, 0, 1, 2, None, 1, 0], 'carry_yd': [100] * 8})
     trace = rolling_spread(rolling(frame))['data'][0]
-    assert trace['x'] == list(range(8)) and trace['y'][5] is None
+    assert trace['x'] == ['2026-11-01'] * 8 and trace['y'][5] is None
+    assert all(len(point) == 4 for point in trace['customdata'])
     empty = rolling_spread(rolling(frame.assign(carry_side_yd=None)))
     assert empty['data'] == [] and empty['layout']['annotations']

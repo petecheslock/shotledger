@@ -1,7 +1,7 @@
 # Well-struck iron gapping — product and implementation design
 
 Date: 2026-12-22  
-Status: not implemented; proposed personal strike profile
+Status: implemented contact-first profile; personal remembered-shot validation remains a follow-up (no recall labels are stored)
 
 Roadmap: `TODO.md` item 10
 
@@ -13,7 +13,10 @@ Roadmap: `TODO.md` item 10
 2. **Describe the personal pattern.** Per club show near-centre / impact-measured counts, unknowns, dates and a linked shot list. Lead with median carry; alongside it show median lateral finish, launch angle, spin and smash. Use observed middle-half ranges (p25–p75, linear interpolation) to show variation when there are ≥5 finite observations for a metric; below five show the actual observations. Show metric-specific counts. Speed is optional context. Missing spin or speed must not erase evidence of contact. A centred shot outside the usual flight range remains in the profile and is worth inspecting, not silently disqualified. These summaries describe individual metrics, not a predicted joint flight or a confidence interval.
 3. **Let the profile evolve without moving the goalposts.** Use a rolling recent period (proposed starting view: last 90 calendar days ending on the latest visible practice date). Show the bounds, number of practice dates and an all-history option; never silently backfill a sparse period. Compare with the preceding equal-length, non-overlapping period for the same club, shot intent if known, and radius. Hold the contact definition fixed so both the *frequency* of near-centre strikes and their *outcomes* can improve. If only one date is available say so. When evaluating an individual shot against history, use only earlier practice dates; with none, show its measurements without a comparison.
 4. **Keep gapping downstream.** From the same `/api/gapping` and `/gapping` result, use mean finite carry for adjacent-club gaps; label it separately from median profile carry. Show selected radius, n, and shot IDs. The selected club highlights rather than filters the bag. Keep all seven bag positions, never bridge absent clubs, require ≥5 observed carries per side for a reviewable gap, and show null when no carry is available.
-5. **Check against measured shots.** In `tests/fixtures/sample_report.json` (one date, ten visible shots per club), `parser.parse_report` gives:
+5. **Check against measured shots.** In the primary archive report the tests use
+   (`raw/ac1c6c31-ba08-4a25-bcab-f33e0e9b8362`, one date, ten visible shots per club;
+   the former `tests/fixtures/sample_report.json` was a copy of it and is removed),
+   `parser.parse_report` gives:
 
    | Club | Within 5 / 10 / 16 mm | Median carry at 16 mm | Median smash at 16 mm |
    |---|---:|---:|---:|
@@ -25,6 +28,22 @@ Roadmap: `TODO.md` item 10
    At 16 mm there are **34 contact candidates and two reviewable pairs** (7i–8i, PW–50°). Adding the formerly proposed speed/smash gates left only 11 shots. Neither count establishes strike quality. Validate the proxy by reviewing examples the golfer remembers as flushed, thin, partial or off-centre across several dates, including disagreements. If remembered good strikes cluster away from face centre for a club, revisit its reference location using separate dates for checking it. Don't tune the radius to get pleasing yardage gaps.
 
    Acceptance cases: centred slow swing, fast toe miss, centred pull, missing impact, missing speed, and the inclusive 3/4 mm boundary at 5 mm. New dates and hidden shots must update the visible profile; adding a later date must not change a comparison anchored to an earlier one. The specifications below are historical where they differ from this contract.
+
+## Implementation validation (2026-12-22)
+
+- The public 40-shot fixture reproduces the table above through `parser.parse_report`
+  and the new pure calculation: 34 candidates at 16 mm, 20 at 10 mm and 6 at 5 mm;
+  the two reviewable pairs are 7i–8i and PW–50°.
+- Parsing all 23 available raw reports produced 429 importable rows. The new
+  calculation independently reproduced the raw contact counts recorded in
+  `2026-12-22-fixture-research.md` (for example 7 Iron: 17/47/82 at 5/10/16 mm;
+  50 Wedge: 6/23/36). This checks units, finite-pair handling and aggregation,
+  not whether a radius matches a golfer's subjective memory.
+- Raw examples inspected include centred slow/partial shots, a centred 7-iron
+  pull, high-speed off-centre misses, and incomplete impact pairs. They are useful
+  edge-case evidence, but the archive has no remembered-quality labels. No
+  personal “flushed/thin/partial” validation is claimed without the golfer's
+  recall; that remains an explicit follow-up rather than an invented result.
 
 ## Original design (strict criteria and presentation reference)
 

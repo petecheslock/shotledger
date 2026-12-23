@@ -1,5 +1,16 @@
 # Raw-report fixture research — 2026-12-22
 
+> **Status update (2026-12-23):** superseded on the fixture strategy by the
+> raw-archive test migration. The `sample_report.json` fixture turned out to
+> contain real shot ids and the real player name (only some identity fields
+> had been replaced), so it was not privacy-safe and has been **deleted**, as
+> has the synthetic `tests/make_sample_db.py` generator. Tests now run against
+> the private `raw/` archive itself through `tests/raw_archive.py`, which
+> verifies every file against `tests/raw_archive_manifest.json`
+> (hashes only) and stages byte-identical copies into temp stores; the whole
+> raw-backed suite skips explicitly when the archive is absent. The research
+> below remains accurate as a description of the data itself.
+
 ## Source reviewed
 
 The supplied `raw/` directory contains 23 TrackMan report JSON files. They were

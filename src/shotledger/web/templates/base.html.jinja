@@ -22,6 +22,9 @@
     .panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.2rem; margin-bottom: 1.2rem; }
     .panel h2 { margin: .2rem 0 .8rem; font-size: 1.05rem; }
     table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    .club-stats-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+    .club-stats-table { min-width: 480px; table-layout: auto; }
+    .club-stats-table th .muted { font-size: .75rem; font-weight: 400; }
     th, td { text-align: right; padding: .35rem .6rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
     th:first-child, td:first-child { text-align: left; }
     th { color: var(--muted); font-weight: 600; }
@@ -66,6 +69,8 @@
   <a href="/trends" class="{{ 'active' if active == 'trends' }}">Trends</a>
   <a href="/shots" class="{{ 'active' if active == 'shots' }}">Shots</a>
   <a href="/dispersion" class="{{ 'active' if active == 'dispersion' }}">Dispersion</a>
+  <a href="/impact" class="{{ 'active' if active == 'impact' }}">Impact</a>
+  <a href="/gapping" class="{{ 'active' if active == 'gapping' }}">Gapping</a>
   <a href="/links" class="{{ 'active' if active == 'links' }}">Links</a>
   <a href="/mirrors" class="{{ 'active' if active == 'mirrors' }}">Mirrors</a>
   <a href="/scrape" class="{{ 'active' if active == 'scrape' }}">Scrape</a>
@@ -233,6 +238,9 @@
     // payload.kind === "landing" is instead SINGLE-select: one club visible
     // at a time on the shared sample green (multi-select there was a wall of
     // overlapping patterns; the fairway overview map keeps toggles).
+    // In that mode a club's extra context traces — the faint
+    // "<club> all shots" set the centre-strike view ships hidden — ride
+    // along with their club and appear only while their button is on.
     const fig = payload.figure;
     const clubs = payload.clubs;
     const cbox = document.getElementById(clubsId);
@@ -245,6 +253,7 @@
     on["68"] = z === "68" || z === "both";
     on["95"] = z === "95" || z === "both";
     const solo = payload.kind === "landing";
+    const contextOn = {};
     if (solo) {
       // one club rides the green; default = `payload.default` (the longest
       // club, widest pattern; `clubs` itself is longest-first) or a stored
@@ -255,6 +264,7 @@
         if (saved && clubs.includes(saved)) start = saved;
       } catch (e) { /* private mode: the default club is fine */ }
       clubs.forEach(c => on[c] = c === start);
+      clubs.forEach(c => contextOn[c] = c === start);
     } else {
       // every club starts on; its shots and spread traces share its group
       clubs.forEach(c => on[c] = true);
@@ -262,6 +272,11 @@
     function traceState(t) {
       const club = t.legendgroup;
       if (!clubs.includes(club)) return t;   // fixed scenery (not a club trace)
+      if (solo && (t.name || "").endsWith("all shots")) {
+        // faint context: hidden in the figure (never server-visible),
+        // revealed by the club's own button, kept out of the zone logic
+        return { ...t, visible: contextOn[club] ? true : false };
+      }
       const zone = t.meta?.zone;
       const visible = on[club] && (!zone || on[zone]);
       return { ...t, visible: visible ? true : "legendonly" };
@@ -281,7 +296,7 @@
       b.onclick = () => {
         const c = b.dataset.club;
         if (solo && c !== "__all") {
-          clubs.forEach(x => on[x] = x === c);   // exactly one club visible
+          clubs.forEach(x => { on[x] = x === c; contextOn[x] = x === c; });
           try { localStorage.setItem("landingClub", c); } catch (e) {}
         } else if (c === "__all") {
           const allOn = clubs.every(x => on[x]);

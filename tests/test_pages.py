@@ -6,9 +6,7 @@ from fastapi.testclient import TestClient
 from shotledger.api import create_app
 from shotledger.store import Store
 from shotledger.ingest import ingest
-from conftest import REPORT_ID
-
-SHARE_URL = f"https://web-dynamic-reports.trackmangolf.com/?r={REPORT_ID}"
+from conftest import REPORT_ID, SHARE_URL
 
 
 def make_ok_post(payload):
@@ -30,10 +28,32 @@ def empty_client(tmp_path):
 
 
 @pytest.fixture
-def loaded_client(tmp_path, sample_report):
+def loaded_client(tmp_path_factory, archived_store):
+    # Dashboard over the whole raw archive: 23 reports, 429 shots, 21 dates —
+    # the pages must render the real history, not one tidy session.
+    # (tmp_path_factory: a test may also ask for primary_only_client, and both
+    # must get their own isolated data dir built over the same archive.)
+    tmp_path = tmp_path_factory.mktemp("loaded")
+    archived_store(data_dir=tmp_path)
+
     def ingest_fn(url, **kwargs):
+        payload = json.loads((tmp_path / "raw" / f"{REPORT_ID}.json").read_text())
         return ingest(url, data_dir=tmp_path, api_url="http://mock.local/getreport",
-                      post=make_ok_post(sample_report))
+                      post=make_ok_post(payload))
+    app = create_app(data_dir=tmp_path, ingest_fn=ingest_fn)
+    return TestClient(app)
+
+
+@pytest.fixture
+def primary_only_client(tmp_path_factory, archived_store):
+    # The single 40-shot primary session on its own, for exact-count views.
+    tmp_path = tmp_path_factory.mktemp("primary-only")
+    archived_store(data_dir=tmp_path, handles=("primary_report",))
+
+    def ingest_fn(url, **kwargs):
+        payload = json.loads((tmp_path / "raw" / f"{REPORT_ID}.json").read_text())
+        return ingest(url, data_dir=tmp_path, api_url="http://mock.local/getreport",
+                      post=make_ok_post(payload))
     app = create_app(data_dir=tmp_path, ingest_fn=ingest_fn)
     c = TestClient(app)
     c.post("/api/reports", json={"url": SHARE_URL}, headers={"origin": "http://testserver"})
@@ -65,8 +85,8 @@ def test_club_page(loaded_client):
 
 
 def test_club_page_unknown_club_404(loaded_client):
-    resp = loaded_client.get("/club/9 Iron")
-    assert resp.status_code == 404
+    assert loaded_client.get("/club/3 Wood").status_code == 200  # real archive club
+    assert loaded_client.get("/club/2 Iron").status_code == 404  # never hit one
 
 
 def test_middle_60_is_distinct_from_dispersion_everywhere(loaded_client):
@@ -75,12 +95,12 @@ def test_middle_60_is_distinct_from_dispersion_everywhere(loaded_client):
         text = loaded_client.get(path).text
         assert "Typical carry (Middle 60)" in text
         assert explanation in text
-
-    glossary = loaded_client.get("/dispersion").text
-    assert "Typical carry (Middle 60)" in glossary
-    assert "not a 68% dispersion band" in glossary
-    assert "20% from each tail" in glossary
-    assert "minimum sample kept" in glossary
+    # The dispersion page no longer carries the σ/robust glossary at all:
+    # the redesign removed its statistic tables, and a page may not
+    # reinterpret Typical carry as a dispersion band.
+    dispersion = loaded_client.get("/dispersion").text
+    assert "Middle 60" not in dispersion
+    assert "robust" not in dispersion.lower()
 
 
 def test_trends_page(loaded_client):
@@ -92,10 +112,16 @@ def test_trends_page(loaded_client):
 def test_shots_page_and_filters(loaded_client):
     resp = loaded_client.get("/shots")
     assert resp.status_code == 200
-    assert "118.48" in resp.text  # a carry value, rounded for display
+    assert "118.48" in resp.text  # the primary report's first PW carry, as displayed
     filtered = loaded_client.get("/shots?club=7 Iron")
     assert filtered.status_code == 200
-    assert filtered.text.count("7 Iron") >= 10
+    assert filtered.text.count("7 Iron") >= 94  # every 7-iron of the real archive
+
+
+def test_shots_page_lists_every_shot_of_one_session(primary_only_client):
+    resp = primary_only_client.get("/shots")
+    assert resp.status_code == 200
+    assert resp.text.count('class="shot-row"') == 40
 
 
 def test_shots_page_column_picker(loaded_client):
@@ -141,23 +167,29 @@ def test_dispersion_zones_pref_roundtrip(loaded_client):
         return [t["name"] for t in payload["figure"]["data"]
                 if t.get("visible") == "legendonly"]
 
-    # default: the 95% set ships hidden, one trace per club (fixture has 4)
-    assert sorted(hidden_traces(loaded_client.get("/").text)) == [
-        "50 Wedge 2σ", "7 Iron 2σ", "8 Iron 2σ", "Pitching Wedge 2σ"]
-    resp = loaded_client.post("/prefs", json={"dispersion_zones": "both"},
-                              headers={"origin": "http://testserver"})
+    # default: the 95% set ships hidden, one trace per club in scope. The
+    # scope's clubs come from the archive, whatever report set is loaded.
+    client = loaded_client
+    clubs = {row["club"] for row in client.get("/api/stats").json()}
+    assert clubs >= {"50 Wedge", "7 Iron", "8 Iron", "Pitching Wedge"}
+    assert sorted(hidden_traces(client.get("/").text)) == sorted(
+        f"{club} 2σ" for club in clubs)
+    resp = client.post("/prefs", json={"dispersion_zones": "both"},
+                       headers={"origin": "http://testserver"})
     assert resp.status_code == 200 and resp.json()["dispersion_zones"] == "both"
-    assert hidden_traces(loaded_client.get("/").text) == []
-    bad = loaded_client.post("/prefs", json={"dispersion_zones": "fifty"},
-                             headers={"origin": "http://testserver"})
+    assert hidden_traces(client.get("/").text) == []
+    bad = client.post("/prefs", json={"dispersion_zones": "fifty"},
+                      headers={"origin": "http://testserver"})
     assert bad.status_code == 422
 
 
-def test_shots_csv_export(loaded_client):
+def test_shots_csv_export(loaded_client, primary_only_client):
     resp = loaded_client.get("/shots.csv")
     assert resp.status_code == 200
     assert "text/csv" in resp.headers["content-type"]
-    assert resp.text.count("\n") == 41  # header + 40 rows
+    assert resp.text.count("\n") == 430  # header + all 429 archive shots
+    single = primary_only_client.get("/shots.csv")
+    assert single.text.count("\n") == 41  # header + the 40 shots of one session
 
 
 def test_scrape_page(loaded_client):
@@ -166,10 +198,37 @@ def test_scrape_page(loaded_client):
     assert "<textarea" in resp.text
 
 
-def test_report_page_for_session(loaded_client):
-    resp = loaded_client.get(f"/report/{REPORT_ID}")
+def test_report_page_for_session(primary_only_client):
+    resp = primary_only_client.get(f"/report/{REPORT_ID}")
     assert resp.status_code == 200
     assert "40" in resp.text
+
+
+def test_carry_pages_share_finite_summary_and_explain_sparse_bands(loaded_client):
+    for path in ("/", f"/report/{REPORT_ID}"):
+        resp = loaded_client.get(path)
+        assert resp.status_code == 200
+        assert "Dots show every finite carry" in resp.text
+        assert "p20–p80 band appears" in resp.text
+        assert "p20–p80 carry" in resp.text
+        assert "Longest is the maximum finite carry" in resp.text
+        assert "Longest carry" in resp.text
+        assert "Likely range" in resp.text        # outlier-trimmed gapping band
+        assert "ends of the band half your shots land in" in resp.text
+        assert "Finite carries</th>" not in resp.text
+        assert 'class="club-stats-table"' in resp.text
+        assert "Mean carry</th>" not in resp.text
+        assert "Median carry</th>" not in resp.text
+        assert "Carry range" not in resp.text
+        assert "Mean side" not in resp.text
+        assert "Side σ" not in resp.text
+        table_body = resp.text.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+        assert "<br>" not in table_body  # one single-line row per club
+        assert '"7 Iron (' in resp.text  # the club row, with its scoped shot count
+        assert "7 Iron Typical carry" in resp.text
+        assert "7 Iron p20–p80" not in resp.text
+        assert 'getElementById("distance-fig").on("plotly_click"' in resp.text
+        assert "openShotPanel(point.customdata[0], point.customdata[1])" in resp.text
 
 
 def test_dispersion_page(loaded_client):
@@ -177,36 +236,77 @@ def test_dispersion_page(loaded_client):
     assert resp.status_code == 200
     for club in ("7 Iron", "Pitching Wedge"):
         assert club in resp.text
-    # glossary explains the jargon
-    assert "standard deviation" in resp.text.lower()
-    assert "typical miss" in resp.text.lower()
-    # chart figure embedded
+    # one landing map, one club at a time, with the shared strike toggle
+    assert "Where your shots actually land" in resp.text
+    assert 'id="landing-fig"' in resp.text
+    assert "Centre strikes" in resp.text and "All shots" in resp.text
     assert "renderFig" in resp.text
-    # raw vs robust shown side by side
-    assert "Robust" in resp.text
-    # improvement summary present
-    assert "Observed spread by practice period" in resp.text
-    assert "Early shots / dates" in resp.text
+    # the audit-era statistic tables are gone from the primary view: no
+    # robust/raw columns, no glossary, no measured-count bookkeeping
+    main = resp.text.split("<main>")[1].split("</main>")[0]
+    for text in ("Robust", "Measured carry / side", "Typical miss",
+                 "quick glossary", "shots_used_robust", "excluded", "finite"):
+        assert text.lower() not in main.lower(), text
+    # Duplicated time-series panels have moved to Trends; the pointer stays.
+    assert "Changes over practice time" in resp.text
+    assert "Observed spread by practice period" not in resp.text
+    assert "rolling-fig" not in resp.text
+    trends = loaded_client.get("/trends").text
+    assert "Pooled rolling spread by calendar date" in trends
+    assert "Compare explicit date ranges" in trends
 
 
-def test_dispersion_page_shows_aim_zone(loaded_client):
-    resp = loaded_client.get("/dispersion")
+def test_dispersion_page_centre_mode_lands_on_centre_strikes(loaded_client):
+    """The primary toggle filters the map itself: centre-strike mode ships a
+    smaller pattern that is pinned to the centre strikes' own average carry,
+    and keeps the all-shot pattern as faint hidden context."""
+    all_shots = loaded_client.get("/dispersion?mode=all").text
+    centre = loaded_client.get("/dispersion?mode=centre").text
+    assert 'href="/dispersion?mode=centre"' in all_shots
+    assert "Centre strikes only" in centre
+
+    def dots(page):
+        start = page.index('renderClubToggles("landing-fig"')
+        payload = json.loads(page[start:page.index("});", start) + 1].split(",", 3)[3])
+        shots = {t["name"]: len(t["x"]) for t in payload["figure"]["data"]
+                 if t.get("mode") == "markers" and t.get("customdata")}
+        return payload, shots
+
+    all_payload, all_dots = dots(all_shots)
+    centre_payload, centre_dots = dots(centre)
+    assert all_payload["mode"] == "all" and centre_payload["mode"] == "centre"
+    assert centre_payload["default"] == all_payload["default"]
+    club = centre_payload["default"]
+    assert 0 < centre_dots[club] < all_dots[club]
+    # the faint all-shot context rides along, hidden until its club is picked:
+    # one scatter of exactly the all-mode pattern, plus the all-shots middle
+    context = [t for t in centre_payload["figure"]["data"]
+               if t["name"] == f"{club} all shots"]
+    assert context and all(t["visible"] is False for t in context)
+    scatter, middle = sorted(context, key=lambda t: -len(t["x"]))
+    assert len(scatter["x"]) == all_dots[club] and len(middle["x"]) == 1
+    assert all(t["legendgroup"] == club for t in context)  # follows club chips
+    # the shared 16 mm definition is stated, not a per-page statistic
+    assert centre_payload["centre_radius_mm"] == 16
+    # and the comparison view pairs both patterns for one club
+    assert "All shots vs centre strikes" in centre
+    call = centre.index('renderFig("compare-fig"',
+                       centre.index('renderClubToggles("landing-fig"'))
+    comparison = centre[call:]
+    compare_payload = json.loads(comparison[:comparison.index("});") + 1]
+                                 .split(",", 1)[1])
+    names = [t["name"] for t in compare_payload["data"]]
+    assert "All shots" in names and "Centre strikes" in names
+
+
+def test_dispersion_page_mode_validation(loaded_client):
+    assert loaded_client.get("/dispersion?mode=recent").status_code == 400
+
+
+def test_dispersion_centre_mode_compares_another_club(loaded_client):
+    resp = loaded_client.get("/dispersion?mode=centre&compare=7%20Iron")
     assert resp.status_code == 200
-    assert "Aim zone" in resp.text
-    # headline radius columns exist
-    assert "Wider axis (2σ)" in resp.text
-    assert "Wider axis (1σ)" in resp.text
-    # ellipses are drawn on the landing charts
-    assert "ellipse" in resp.text or "circle" in resp.text.lower()
-
-
-def test_dispersion_page_shows_aim_window(loaded_client):
-    resp = loaded_client.get("/dispersion")
-    assert resp.status_code == 200
-    assert "Aim window" in resp.text
-    # the box is described by its four edges in yards, plus the aim point
-    for label in ("Left edge", "Right edge", "Short edge", "Long edge", "Aim at"):
-        assert label in resp.text, f"missing window column: {label}"
+    assert "All shots vs centre strikes — 7 Iron" in resp.text
 
 
 def test_overview_shows_fairway_club_toggles(loaded_client):
@@ -241,19 +341,38 @@ def test_report_page_shows_fairway_club_toggles(loaded_client):
     assert 'renderFairway("fairway-fig", "fairway-clubs", "fairway-zones",' in resp.text
 
 
-def test_dispersion_page_window_matches_the_api(loaded_client):
-    """The page must show the same numbers the API reports, not a second calc."""
+def test_dispersion_landing_map_matches_the_api(loaded_client):
+    """The page's mode toggle and the API's are the same scoped filter:
+    `mode=centre` drops exactly the same number of shots on both paths."""
+    all_rows = loaded_client.get("/api/dispersion").json()
+    centre_rows = loaded_client.get("/api/dispersion?mode=centre").json()
+    all_shots = {row["club"]: row["shots"] for row in all_rows}
+    centre_shots = {row["club"]: row["shots"] for row in centre_rows}
+    assert centre_shots.keys() <= all_shots.keys()
+    assert any(centre_shots[c] < all_shots[c] for c in centre_shots)
+
     page = loaded_client.get("/dispersion").text
-    row = loaded_client.get("/api/dispersion/window").json()[0]
-    assert f'{row["width_yd"]}' in page and f'{row["depth_yd"]}' in page
-    assert "aim window" in page.lower()
+    start = page.index('renderClubToggles("landing-fig"')
+    payload = json.loads(page[start:page.index("});", start) + 1].split(",", 3)[3])
+    dots = next(t for t in payload["figure"]["data"]
+                if t["name"] == payload["default"] and t.get("customdata"))
+    assert dots["x"], "the default club must plot its landing pattern"
+    centre_page = loaded_client.get("/dispersion?mode=centre").text
+    cstart = centre_page.index('renderClubToggles("landing-fig"')
+    centre_payload = json.loads(centre_page[cstart:centre_page.index("});", cstart) + 1]
+                                .split(",", 3)[3])
+    centre_dots = next(t for t in centre_payload["figure"]["data"]
+                       if t["name"] == centre_payload["default"] and t.get("customdata"))
+    assert len(centre_dots["x"]) <= len(dots["x"])
+    assert "centre strikes" in centre_page.lower()
 
 
 # ---------------------------------------------------------------------------
 # report page: manage shots panel
 # ---------------------------------------------------------------------------
 
-def test_report_manage_panel_lists_shots(loaded_client):
+def test_report_manage_panel_lists_shots(primary_only_client):
+    loaded_client = primary_only_client
     resp = loaded_client.get(f"/report/{REPORT_ID}")
     assert resp.status_code == 200
     assert "Manage shots" in resp.text
@@ -262,7 +381,8 @@ def test_report_manage_panel_lists_shots(loaded_client):
     assert "Hide selected" in resp.text
 
 
-def test_report_manage_panel_hidden_section(loaded_client):
+def test_report_manage_panel_hidden_section(primary_only_client):
+    loaded_client = primary_only_client
     shots = loaded_client.get("/api/shots").json()
     ids = sorted(s["shot_id"] for s in shots)[:2]
     loaded_client.post(f"/api/reports/{REPORT_ID}/shots/hide",
@@ -335,9 +455,9 @@ def test_pages_preserve_legacy_since_in_filters_and_csv(loaded_client):
 
 
 def test_scope_links_carry_the_range(loaded_client):
-    resp = loaded_client.get("/?from=2026-05-01&to=2026-10-01")  # nothing in range
+    resp = loaded_client.get("/?from=2020-01-01&to=2020-12-31")  # nothing in range
     assert resp.status_code == 200 and "No shots match this scope" in resp.text
-    resp = loaded_client.get("/?from=2026-11-01&to=2026-12-31")  # fixture session in range
+    resp = loaded_client.get("/?from=2026-11-01&to=2026-12-31")  # recent sessions in range
     assert "scope=all&from=2026-11-01&to=2026-12-31" in resp.text
     assert "scope=latest&from=2026-11-01&to=2026-12-31" not in resp.text
     resp = loaded_client.get("/dispersion?from=2026-11-01")
@@ -359,8 +479,8 @@ def test_footer_shows_version_and_sha(loaded_client):
     assert "github.com/petecheslock/shotledger/commit/" in resp.text
 
 
-def test_shots_rows_open_shot_sidebar(loaded_client):
-    resp = loaded_client.get("/shots")
+def test_shots_rows_open_shot_sidebar(primary_only_client):
+    resp = primary_only_client.get("/shots")
     assert resp.status_code == 200
     assert resp.text.count('class="shot-row"') == 40
     assert "openShotPanel(" in resp.text
@@ -388,7 +508,7 @@ def test_system_page_shows_identity_storage_health(loaded_client):
     assert "shotledger.db" in body          # db path shown
     assert "Database integrity" in body     # health section
     assert "Long-term archive" in body
-    assert "40 shots" in body               # counts from the loaded fixture
+    assert "429 shots" in body              # counts from the loaded archive
     assert "/api/system/restart" in body    # the wired button
 
 
