@@ -283,12 +283,20 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
 
     @app.get("/impact", response_class=HTMLResponse)
     def impact_page(request: Request):
-        from ..impact import MODES, build_impact_view
+        from ..impact import MODES, build_impact_view, parse_shot_ref
 
         mode = request.query_params.get("mode", "centre")
         if mode not in MODES:
             raise HTTPException(400, f"mode must be one of {MODES}")
-        shots = load_shots_fn(request)
+        try:
+            focus = parse_shot_ref(request.query_params.get("shot"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if focus:
+            # A linked shot is addressed directly; date scope must not hide it.
+            shots = store_fn().load_shots(club=None)
+        else:
+            shots = load_shots_fn(request)
         # Keep every club in the selector even when the current exact-club
         # filter reduces the visible dataframe to one club.
         scope, since, date_from, date_to, _club = _scope_params(request)
@@ -296,7 +304,7 @@ def register_pages(app: FastAPI, store_fn, load_shots_fn):
                                     date_from=date_from, date_to=date_to,
                                     club=None)["club"].unique()
         result = build_impact_view(shots, selected_club=request.query_params.get("club"),
-                                   all_clubs=bag, mode=mode)
+                                   all_clubs=bag, mode=mode, shot=focus)
         return templates.TemplateResponse(request, "impact.html.jinja", {
             "result": result,
             **_date_params(request),

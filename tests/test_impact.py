@@ -413,7 +413,7 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
 
     schema = impact_client.get("/api/openapi.json").json()
     params = schema["paths"]["/api/impact"]["get"]["parameters"]
-    assert {"scope", "since", "from", "to", "club", "mode"} <= {p["name"] for p in params}
+    assert {"scope", "since", "from", "to", "club", "mode", "shot"} <= {p["name"] for p in params}
 
     impact_client.post("/api/reports/new/shots/hide",
                        json={"shot_ids": ["new-valid"]},
@@ -466,6 +466,88 @@ def test_impact_toolbars_carry_scope_club_and_mode_through_every_control(
     assert "to=2026-12-01" in chooser.group(1), chooser.group(1)
     # scope and an explicit range are mutually exclusive: never emit both
     assert "scope=latest" not in chooser.group(1), chooser.group(1)
+
+
+def test_parse_shot_ref_accepts_only_a_full_report_colon_shot_pair():
+    from shotledger.impact import parse_shot_ref
+    assert parse_shot_ref(None) is None
+    assert parse_shot_ref("") is None
+    assert parse_shot_ref("r1:s7") == ("r1", "s7")
+    for bad in ("r1", ":s7", "r1:", ":", "nocolonhere"):
+        with pytest.raises(ValueError):
+            parse_shot_ref(bad)
+
+
+def test_impact_view_focus_is_a_single_shot_with_club_and_mode_pinned():
+    rows = [row("a", 0.001, 0.002, club="7 Iron"),
+            row("b", 0.004, -0.005, club="Driver", date="2026-11-02")]
+    result = build_impact_view(pd.DataFrame(rows), shot=("r1", "b"),
+                               mode="centre", selected_club="7 Iron",
+                               all_clubs=["Driver", "7 Iron"])
+    # The shot pins the club and forces all-mode: a lone strike the centre
+    # filter would hide is exactly what the focus link came to show.
+    assert result["mode"] == "all"
+    assert result["club"] == "Driver"
+    assert result["focus"] == {"report_id": "r1", "shot_id": "b", "found": True}
+    assert [p["shot_id"] for p in result["points"]] == ["b"]
+    assert result["summary"]["strikes"] == 1
+    # Summary degenerates to the shot's own numbers.
+    assert result["summary"]["median_offset_mm"] == pytest.approx(4.0)
+    assert result["summary"]["median_height_mm"] == pytest.approx(-5.0)
+    json.dumps(result, allow_nan=False)
+
+    # The same shot in an unrelated scope is still found: the ref must not
+    # silently date-scope itself away.
+    narrow = build_impact_view(pd.DataFrame([rows[0]]), shot=("r1", "b"))
+    assert narrow["focus"]["found"] is False
+    assert narrow["club"] == ""
+    assert narrow["points"] == []
+
+
+def test_impact_focus_routes_show_one_shot_from_any_date(impact_client):
+    # "old-valid" lives on 2026-11-01; the default latest-date scope would
+    # hide it, but a focus link reaches it directly.
+    api = impact_client.get("/api/impact?shot=old:old-valid").json()
+    assert api["focus"] == {"report_id": "old", "shot_id": "old-valid",
+                            "found": True}
+    assert api["mode"] == "all"
+    assert [p["shot_id"] for p in api["points"]] == ["old-valid"]
+    assert api["club"] == "7 Iron"
+
+    page = impact_client.get("/impact?shot=old:old-valid")
+    assert page.status_code == 200
+    assert page.context["result"] == api
+    html = page.text
+    assert "Showing" in html and "one shot" in html
+    assert "Show all strikes" in html
+    # The single shot renders even though it sits outside the centre circle
+    # of the default mode, and the mode toggle is gone with one dot.
+    assert 'id="impact-toggles"' not in html
+    assert "2026-11-01" in html
+    assert not re.search(r"[:\[,\s](?:NaN|-?Infinity)[,\]\}\s]", html)
+
+    missing = impact_client.get("/impact?shot=old:nope")
+    assert missing.status_code == 200
+    assert "Shot not found" in missing.text
+    assert impact_client.get("/api/impact?shot=nope").status_code == 400
+    assert impact_client.get("/impact?shot=nope").status_code == 400
+
+
+def test_shot_panel_links_to_the_impact_view_for_that_shot(tmp_path):
+    store = Store(tmp_path / "shotledger.db")
+    store.upsert_report("r1", session_date="2026-12-01")
+    shot = row("s7", 0.001, 0.002)
+    shot["report_id"] = "r1"
+    store.append_shots([shot])
+    client = TestClient(create_app(tmp_path))
+    # The shared shot panel (base template) carries the impact link, built
+    # from the shot's own report and shot ids.
+    page = client.get("/shots")
+    assert page.status_code == 200
+    assert "/impact?shot=" in page.text
+    assert "impact-btn" in page.text
+    assert "See this strike on the club face" in page.text
+    assert "encodeURIComponent(report + ':' + s.shot_id)" in page.text
 
 
 def test_empty_and_missing_impact_pages_have_explicit_states(tmp_path):

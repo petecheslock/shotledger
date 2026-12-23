@@ -10,7 +10,29 @@
 {% set scoped = "&scope=latest" if scope == 'latest' and not has_range else "" %}
 {% set when = scoped + rng %}
 {% set club_q = "&club=" + (result.club | urlencode) if result.club else "" %}
+{% set focus = result.focus %}
+{# In focus mode (?shot=report:shot, linked from the shot panel) the view is
+   pinned to one shot: the club comes from the shot and the mode from the dot,
+   so the scope, mode and club pickers would only mislead. They are replaced
+   by a banner; its links carry the shot ref so the dot stays visible. #}
+{% if focus %}
+  {% set base = "/impact?shot=" + ((focus.report_id ~ ":" ~ focus.shot_id) | urlencode) %}
+{% else %}
+  {% set base = "/impact" %}
+{% endif %}
 
+{% if focus %}
+<div class="panel" role="status">
+  {% if focus.found %}
+    Showing <b>one shot</b> — {{ result.club or 'unknown club' }}
+    {%- if result.points %} · {{ result.points[0].session_date }}{% endif %}.
+  {% else %}
+    <b>Shot not found</b> — this link points at a shot that is no longer stored
+    (report {{ focus.report_id[:8] }}…, shot {{ focus.shot_id }}).
+  {% endif %}
+  <a href="/impact?mode=all">Show all strikes</a>
+</div>
+{% else %}
 <div class="toolbar">
   <b>Scope:</b>
   <a href="/impact?mode={{ result.mode }}{{ club_q }}{{ rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
@@ -27,12 +49,14 @@
     {% for name in result.clubs %}<option value="{{ name }}" {% if name == result.club %}selected{% endif %}>{{ name }}</option>{% endfor %}
   </select>
 </div>
+{% endif %}
 
 <h1>Where you strike the face</h1>
 <p class="muted">
-  {% if result.mode == 'centre' %}Centre strikes: contact within {{ result.centre_radius_mm | int }} mm of face centre.
+  {% if focus %}One shot, plotted from TrackMan's measured impact offsets.
+  {% elif result.mode == 'centre' %}Centre strikes: contact within {{ result.centre_radius_mm | int }} mm of face centre.
   {% else %}Every strike in scope — context for where the centre strikes sit.{% endif %}
-  One club at a time. Click a dot to open the shot.
+  {% if not focus %}One club at a time. {% endif %}Click a dot to open the shot.
 </p>
 <style>
   /* The club photographs are shot on near-black, so the panel matches them
@@ -47,7 +71,12 @@
 </style>
 
 {% if not result.summary.strikes %}
-  {% if result.summary.all_strikes %}
+  {% if focus and not focus.found %}
+    <p class="panel" role="status">Nothing to plot: that shot is no longer stored.</p>
+  {% elif focus %}
+    <p class="panel" role="status">Impact data is unavailable for this shot: the
+      impact coordinates are missing or not numeric.</p>
+  {% elif result.summary.all_strikes %}
     <p class="panel" role="status">No centre strikes for {{ result.club }} in this scope.
       <a href="/impact?mode=all{{ club_q }}{{ when }}">Show all {{ result.summary.all_strikes }} strikes</a> instead.</p>
   {% elif result.summary.shots %}
@@ -59,21 +88,28 @@
 {% else %}
 
 <div class="cards" aria-label="Strike summary">
+  {% if focus %}
+  <div class="card"><div class="num">{{ result.summary.strikes }}</div>
+    <div class="lbl">Strike · {{ result.club or 'no club' }}</div></div>
+  {% else %}
   <div class="card"><div class="num">{{ result.summary.strikes }}</div>
     <div class="lbl">{{ 'Centre' if result.mode == 'centre' else 'All' }} strikes · {{ result.club or 'no club' }}</div></div>
+  {% endif %}
   <div class="card"><div class="num">{{ result.summary.median_offset_mm | profile_number(1) }}</div>
-    <div class="lbl">Median offset mm (heel– / toe+)</div></div>
+    <div class="lbl">{{ 'Offset' if focus else 'Median offset' }} mm (heel– / toe+)</div></div>
   <div class="card"><div class="num">{{ result.summary.median_height_mm | profile_number(1) }}</div>
-    <div class="lbl">Median height mm (low– / high+)</div></div>
+    <div class="lbl">{{ 'Height' if focus else 'Median height' }} mm (low– / high+)</div></div>
   <div class="card"><div class="num">{{ result.summary.mean_radial_mm | profile_number(1) }}</div>
-    <div class="lbl">Mean miss from centre (mm)</div></div>
+    <div class="lbl">{{ 'Miss from centre' if focus else 'Mean miss from centre' }} (mm)</div></div>
 </div>
 
 <div class="panel">
+  {% if not focus %}
   <div class="toolbar" id="impact-toggles">
     <button type="button" data-toggle="centre" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</button>
     <button type="button" data-toggle="all" class="{{ 'active' if result.mode == 'all' }}">All shots</button>
   </div>
+  {% endif %}
   {% set toe = result.orientation.toe %}
   {% set heel = 'right' if toe == 'left' else 'left' %}
   <canvas id="impact-canvas" width="640" height="440" role="img"
@@ -97,10 +133,16 @@
       {{ result.club or 'this club' }}, so the dots sit on a plain measurement grid.
       Toe is {{ toe }}, heel is {{ heel }}, high is up.
     {% endif %}
+    {% if focus %}
+      This shot's strike is {% if result.summary.centre_strikes %}a centre strike — within
+      {{ result.centre_radius_mm | int }} mm of centre.{% else %}further than
+      {{ result.centre_radius_mm | int }} mm from centre.{% endif %}
+    {% else %}
     Solid dots are within {{ result.centre_radius_mm | int }} mm of centre, faded dots are
     further misses.
     {% if result.mode == 'all' and result.summary.centre_strikes %}
       {{ result.summary.centre_strikes }} of these {{ result.summary.all_strikes }} strikes are centre strikes.
+    {% endif %}
     {% endif %}
   </p>
 </div>

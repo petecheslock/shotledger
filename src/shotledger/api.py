@@ -121,20 +121,33 @@ def create_app(data_dir: Path, ingest_fn=None) -> FastAPI:
         filters: ShotFilters,
         mode: str = Query(default="centre",
                           description="centre strikes (default) or all shots"),
+        shot: str | None = Query(
+            default=None,
+            description="Focus on one shot as report_id:shot_id; the club and "
+                        "mode come from the shot (mode=forced to all)"),
     ):
         """Club-face strike view: raw dots on a neutral grid plus summary statistics.
 
         The optional club is an exact filter, matching the other shot APIs.
         ``mode=centre|all`` selects the primary strike set.
+        ``shot=report_id:shot_id`` narrows the view to a single shot.
         """
-        from .impact import MODES, build_impact_view
+        from .impact import MODES, build_impact_view, parse_shot_ref
 
         if mode not in MODES:
             raise HTTPException(400, f"mode must be one of {MODES}")
-        shots = load_shots_data(*filters)
+        try:
+            focus = parse_shot_ref(shot)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if focus:
+            # A linked shot is addressed directly; date scope must not hide it.
+            shots = load_shots_data(club=None)
+        else:
+            shots = load_shots_data(*filters)
         bag = load_shots_data(*filters[:4], club=None)["club"].unique()
         result = build_impact_view(shots, selected_club=filters[4],
-                                   all_clubs=bag, mode=mode)
+                                   all_clubs=bag, mode=mode, shot=focus)
         _json.dumps(result, allow_nan=False)
         return result
 

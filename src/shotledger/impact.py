@@ -179,9 +179,25 @@ def _shot_record(row: dict, offset_mm, height_mm) -> dict:
     }
 
 
+def parse_shot_ref(value: str | None) -> tuple[str, str] | None:
+    """Parse a ``report_id:shot_id`` shot reference, or None when absent.
+
+    The id pair is joined with ``:`` because both ids are URL-safe tokens that
+    never contain a colon themselves.  The empty parts are rejected: a ref
+    with no shot id is a typo, not a wildcard.
+    """
+    if not value:
+        return None
+    report_id, sep, shot_id = value.partition(":")
+    if not sep or not report_id or not shot_id:
+        raise ValueError("shot must be given as report_id:shot_id")
+    return report_id, shot_id
+
+
 def build_impact_view(shots: pd.DataFrame, selected_club: str | None = None,
                       all_clubs: Iterable[str] | None = None,
-                      mode: str = DEFAULT_MODE) -> dict:
+                      mode: str = DEFAULT_MODE,
+                      shot: tuple[str, str] | None = None) -> dict:
     """Build one JSON-safe strike view for a scoped shot dataframe.
 
     ``mode`` is ``"centre"`` (default: strikes within ``CENTRE_RADIUS_MM`` of
@@ -191,17 +207,35 @@ def build_impact_view(shots: pd.DataFrame, selected_club: str | None = None,
     selector; it does not alter any counts.  With no selected club, the first
     club in canonical bag order is displayed.  An exact unknown club is an
     empty selection, never a silent fallback.
+
+    ``shot`` is a ``(report_id, shot_id)`` pair focusing the view on one
+    shot — the link from the shot-detail sidebar.  The club comes from the
+    shot itself (``selected_club`` is then ignored), and the focus mode is
+    ``"all"``: one dot that the centre filter would hide is exactly what the
+    caller came to see.  A shot missing from the dataframe is an empty focus
+    view, never a fallback to the full selection.
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     if not isinstance(shots, pd.DataFrame):
         shots = pd.DataFrame(shots)
     source_rows = shots.to_dict(orient="records") if not shots.empty else []
+    focus = None
+    club = None
+    if shot:
+        report_id, shot_id = shot
+        source_rows = [row for row in source_rows
+                       if str(row.get("report_id") or "") == report_id
+                       and str(row.get("shot_id") or "") == shot_id]
+        focus = {"report_id": report_id, "shot_id": shot_id,
+                 "found": bool(source_rows)}
+        mode = "all"
+        club = str(source_rows[0].get("club") or "") if source_rows else ""
+    elif selected_club:
+        club = selected_club
     bag = sort_clubs(all_clubs if all_clubs is not None else
                      (row.get("club") for row in source_rows))
-    if selected_club:
-        club = selected_club
-    else:
+    if club is None:
         club = bag[0] if bag else ""
     selected_rows = [row for row in source_rows if str(row.get("club") or "") == club]
 
@@ -255,6 +289,10 @@ def build_impact_view(shots: pd.DataFrame, selected_club: str | None = None,
         "view": "club_face" if face else "face_grid",
         "mode": mode,
         "modes": list(MODES),
+        # {"report_id", "shot_id", "found"} when focused on one shot via the
+        # shot-panel link, else None.  The renderer uses it to replace the
+        # aggregate summary language with the single strike's numbers.
+        "focus": focus,
         "centre_radius_mm": CENTRE_RADIUS_MM,
         "orientation": _orientation(mirror=handedness == "Left"),
         "points": points,
