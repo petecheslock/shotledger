@@ -48,12 +48,19 @@ uv run shotledger serve        # → http://127.0.0.1:8321
   overlaid on the landing pattern, and raw-vs-robust static spread summaries.
   An All shots / Centre strikes toggle re-computes the whole page on
   centre strikes only, with an all-shots comparison for one club.
-- **Impact** — raw club-face strike dots for one club. TrackMan metres are
-  converted to millimetres; positive offset is toe, negative heel, positive
-  height is high and negative low. The dots sit on a neutral 10 mm coordinate
-  grid that keeps heel left/toe right and high at the top without inventing a
-  club-head outline. Strike summaries (median offset/height, mean miss) come
-  with every view; select a dot for shot details.
+- **Impact** — raw club-face strike dots for one club, drawn over a photograph
+  of the matching club family (driver, fairway wood/hybrid, iron, wedge).
+  TrackMan metres are converted to millimetres; positive offset is toe,
+  negative heel, positive height is high and negative low. Each photo ships a
+  millimetre calibration, so a dot's position is measured rather than
+  decorative, and one millimetre of offset is one millimetre on the picture.
+  The clubs shown are representative of each family, not your exact models.
+  Photos are right-handed and face-on — toe left, heel right, as TrackMan
+  presents it — and both the art and the offset axis flip for a left-handed
+  player. Clubs with no artwork (putter, unrecognised names) fall back to a
+  neutral 10 mm coordinate grid rather than borrowing another club's face.
+  Strike summaries (median offset/height, mean miss) come with every view;
+  select a dot for shot details.
 - **Gapping (on the Overview)** — one question: *what does good contact normally
   produce with each club?* One lane per club, longest to shortest, showing the
   centre-strike median carry, the middle of the results (p20–p80), a faint

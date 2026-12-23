@@ -20,9 +20,11 @@ Completed cycles (details in git history and `docs/plans/`):
 
 Removed as over-engineered for the goal (Dec 2026):
 
-- **Face-density subsystem** — faceart rasters, the invented club-head
-  outlines, and the never-released density heatmap; Impact is raw dots on a
-  neutral millimetre grid (no Pillow dependency).
+- **Face-density subsystem** — the procedural `faceart` rasters, the invented
+  club-head outlines, and the never-released density heatmap. Impact now draws
+  dots over calibrated club photographs instead (`web/static/faces/`); the
+  calibration is precomputed into `faces.json`, so there is still no Pillow
+  dependency at runtime or build time.
 - **Trends** — page, `/api/trends`, `/api/dispersion/history`, `rolling()`,
   `improvement()`, `trend_lines()`, `rolling_spread()`. Pooled rolling and
   period comparisons were statistically underpowered on real data (best club:

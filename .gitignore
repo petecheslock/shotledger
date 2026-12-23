@@ -15,3 +15,6 @@ data/
 # Written into the source tree during the Docker build (see Dockerfile); the
 # footer's stamped commit. Dev clones fall back to `git rev-parse`.
 src/shotledger/_buildinfo.py
+
+# macOS
+.DS_Store

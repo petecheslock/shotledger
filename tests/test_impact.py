@@ -1,6 +1,7 @@
 import json
 import math
 import re
+import shutil
 
 import pandas as pd
 import pytest
@@ -92,11 +93,223 @@ def test_empty_view_is_json_safe_and_ships_the_neutral_grid():
     empty = build_impact_view(pd.DataFrame())
     assert empty["summary"]["shots"] == 0
     assert empty["summary"]["mean_radial_mm"] is None
+    # No club selected means no family, so no face art: the neutral grid.
     assert empty["view"] == "face_grid"
+    assert empty["face"] is None
     assert empty["grid"] == {"extent_mm": GRID_EXTENT_MM, "step_mm": GRID_STEP_MM}
-    assert "density" not in empty and "face" not in empty
+    assert "density" not in empty
     assert "shot_list" not in empty
     json.dumps(empty, allow_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Club-face art. Each family ships a calibrated photo; the payload carries the
+# millimetre calibration so the renderer never guesses a scale.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("club,family", [
+    ("Driver", "driver"), ("3 Wood", "fairway"), ("4 Hybrid", "fairway"),
+    ("7 Iron", "iron"), ("56 Degrees", "wedge"),
+])
+def test_face_art_is_calibrated_for_every_club_family(club, family):
+    result = build_impact_view(pd.DataFrame([row("s", 0.001, 0.002, club=club)]),
+                               selected_club=club)
+    face = result["face"]
+    assert result["view"] == "club_face"
+    assert face["family"] == family
+    assert face["url"] == f"/static/faces/{family}.jpg"
+    # A real scale and a real centre, both inside the image.
+    assert face["px_per_mm"] > 0
+    width_px, height_px = face["image_px"]
+    assert 0 < face["centre_px"][0] < width_px
+    assert 0 < face["centre_px"][1] < height_px
+    # The depicted face must fit inside the artwork it is calibrated against.
+    face_w_mm, face_h_mm = face["face_mm"]
+    assert face_w_mm * face["px_per_mm"] <= width_px
+    assert face_h_mm * face["px_per_mm"] <= height_px
+
+    # Face edges are signed mm from centre: left/top negative, right/bottom
+    # positive, and together they must reconstruct face_mm.
+    left, top, right, bottom = face["face_bounds_mm"]
+    assert left < 0 < right and top < 0 < bottom
+    assert right - left == pytest.approx(face_w_mm, abs=0.05)
+    assert bottom - top == pytest.approx(face_h_mm, abs=0.05)
+    # Every edge has to land inside the image, or guides draw off the club.
+    for mm, limit in ((left, 0), (right, width_px), (top, 0), (bottom, height_px)):
+        axis = 0 if limit in (0, width_px) and mm in (left, right) else 1
+        pos = face["centre_px"][axis] + mm * face["px_per_mm"]
+        assert 0 <= pos <= face["image_px"][axis]
+    json.dumps(result, allow_nan=False)
+
+
+def _face(club):
+    view = build_impact_view(pd.DataFrame([row("s", 0.0, 0.0, club=club)]),
+                             selected_club=club)
+    return view["face"]
+
+
+def test_vertical_zero_is_the_geometric_face_centre_for_every_family():
+    """TrackMan measures impact height from the centre of the face.
+
+    The archive proves it: a Pitching Wedge struck 25.1 mm below zero carried
+    104 yards, so at least 25.1 mm of face must exist below zero. Anchoring
+    anywhere lower — the fourth groove allows only 12.3 mm — would draw that
+    strike through the sole. This is the one axis that is pinned by physics,
+    so it holds for every club.
+    """
+    for club in ("Driver", "3 Wood", "7 Iron", "56 Degrees"):
+        _left, top, _right, bottom = _face(club)["face_bounds_mm"]
+        assert bottom == pytest.approx(-top, abs=0.05), \
+            f"{club} vertical zero must be the face centre"
+
+
+def test_horizontal_zero_follows_the_grooves_on_iron_and_wedge():
+    """Woods are centred on the silhouette; iron and wedge are not.
+
+    Those two renders leave ~20 mm of ungrooved toe — far more than a real
+    club — so the blade outline is a poor guide to where the face is centred
+    and the groove field is used instead. Unlike the vertical axis this is a
+    judgement, not a proof; the strike data permits either within its margins.
+    """
+    for club in ("Driver", "3 Wood"):
+        left, _top, right, _bottom = _face(club)["face_bounds_mm"]
+        assert right == pytest.approx(-left, abs=0.05), f"{club} should be centred"
+
+    for club in ("7 Iron", "56 Degrees"):
+        left, _top, right, _bottom = _face(club)["face_bounds_mm"]
+        assert abs(right) < abs(left), \
+            f"{club} zero should sit heelward of the blade middle"
+
+
+def test_only_iron_and_wedge_carry_a_strike_target_and_it_sits_low():
+    """The fourth groove is a coaching target, not an origin. It must sit
+    below the anchor — never on it, which would imply TrackMan measures from
+    it — and stay on the club rather than past the leading edge."""
+    for club in ("Driver", "3 Wood"):
+        assert _face(club)["target_mm"] is None, f"{club} is struck at centre"
+
+    for club in ("7 Iron", "56 Degrees"):
+        face = _face(club)
+        offset_mm, height_mm = face["target_mm"]
+        assert height_mm < -2.0, f"{club} target must sit clearly below centre"
+        # grooves share a midpoint, so the target hangs under the crosshair
+        assert offset_mm == pytest.approx(0.0, abs=1.0), \
+            f"{club} target should sit on the vertical centre line"
+        assert face["target_note"]
+        _left, _top, _right, bottom = face["face_bounds_mm"]
+        assert abs(height_mm) < abs(bottom), f"{club} target is off the face"
+
+
+@skip_without_archive()
+def test_archive_strikes_fit_inside_every_face_we_draw(archived_store, tmp_path):
+    """The scale is only honest if TrackMan's real millimetres fit the club.
+
+    A strike cannot land beyond the edge of the face, so any archive point
+    outside the drawn bounds means the artwork is calibrated too small.
+    """
+    archived_store(data_dir=tmp_path)
+    client = TestClient(create_app(tmp_path))
+    clubs = client.get("/api/impact").json()["clubs"]
+
+    checked = 0
+    for club in clubs:
+        result = client.get(f"/api/impact?mode=all&club={club}").json()
+        face = result["face"]
+        if not face or not result["points"]:
+            continue
+        checked += 1
+        left, top, right, bottom = face["face_bounds_mm"]
+        # offset is positive toward the toe, which is the `left` bound
+        for point in result["points"]:
+            assert point["offset_mm"] <= abs(left) + 0.5, (club, point["shot_id"])
+            assert -point["offset_mm"] <= abs(right) + 0.5, (club, point["shot_id"])
+            assert point["height_mm"] <= abs(top) + 0.5, (club, point["shot_id"])
+            assert -point["height_mm"] <= abs(bottom) + 0.5, (club, point["shot_id"])
+    assert checked >= 4, "the archive should exercise several club families"
+
+
+def test_face_widths_shrink_down_the_bag():
+    """Driver face is widest, wedge narrowest — a guard on mixed-up assets."""
+    def width(club):
+        view = build_impact_view(pd.DataFrame([row("s", 0.0, 0.0, club=club)]),
+                                 selected_club=club)
+        return view["face"]["face_mm"][0]
+    assert width("Driver") > width("3 Wood") > width("7 Iron") > width("56 Degrees")
+
+
+@pytest.mark.parametrize("club", ["Putter", "Mystery Club"])
+def test_clubs_without_a_family_fall_back_to_the_neutral_grid(club):
+    result = build_impact_view(pd.DataFrame([row("s", 0.001, 0.002, club=club)]),
+                               selected_club=club)
+    assert result["family"] is None
+    assert result["face"] is None
+    assert result["view"] == "face_grid"
+    assert result["grid"]["extent_mm"] == GRID_EXTENT_MM
+    json.dumps(result, allow_nan=False)
+
+
+def test_right_handed_art_is_mirrored_for_a_left_handed_player():
+    """The photos are right-handed clubs: toe left, heel right. A left-handed
+    player sees the same face reversed, so the art and the offset axis must
+    both flip — flipping only one would put toe strikes over the heel."""
+    def view(dexterity):
+        shot = row("s", 0.01, 0.0, club="7 Iron")
+        shot["handedness"] = dexterity
+        return build_impact_view(pd.DataFrame([shot]), selected_club="7 Iron")
+
+    right = view("Right")
+    assert right["handedness"] == "Right"
+    assert right["face"]["mirror"] is False
+    assert right["orientation"]["toe"] == "left"
+
+    left = view("Left")
+    assert left["handedness"] == "Left"
+    assert left["face"]["mirror"] is True
+    assert left["orientation"]["toe"] == "right"
+    # Stored data is never rewritten: only the drawing direction changes.
+    assert left["points"][0]["offset_mm"] == pytest.approx(10.0)
+
+
+@pytest.mark.skipif(shutil.which("node") is None,
+                    reason="node is not installed; JS gates run where it exists")
+def test_impact_js_parses_and_headless_harness_passes():
+    """Gate the renderer itself, which Python tests cannot reach.
+
+    `node --check` proves the shipped asset parses; the harness stubs a canvas
+    and pins the one reversible decision in the renderer — which way a positive
+    impact offset is drawn. A flipped sign puts every toe strike over the heel
+    while every Python assertion still passes.
+    """
+    import subprocess
+    from pathlib import Path
+
+    import shotledger.web as web_pkg
+    static = Path(web_pkg.__file__).parent / "static" / "impact.js"
+    harness = Path(__file__).parent / "js" / "impact_harness.mjs"
+    assert static.exists() and harness.exists()
+
+    syntax = subprocess.run(["node", "--check", str(static)],
+                            capture_output=True, text=True)
+    assert syntax.returncode == 0, syntax.stderr
+
+    run = subprocess.run(["node", str(harness)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "FAIL" not in run.stdout
+    assert "all renderer checks passed" in run.stdout
+
+
+def test_face_assets_referenced_by_the_payload_exist_on_disk():
+    """A renamed or missing asset must fail here, not as a broken image."""
+    from pathlib import Path
+
+    import shotledger.web as web_pkg
+    static = Path(web_pkg.__file__).parent / "static"
+    for club in ("Driver", "3 Wood", "7 Iron", "56 Degrees"):
+        face = build_impact_view(pd.DataFrame([row("s", 0.0, 0.0, club=club)]),
+                                 selected_club=club)["face"]
+        asset = static / face["url"].removeprefix("/static/")
+        assert asset.is_file(), f"{club} points at a missing asset: {asset}"
+        assert asset.stat().st_size > 0
 
 
 def test_mean_and_median_agree_on_symmetric_pairs():
@@ -183,16 +396,20 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
     assert page.context["result"] == impact_client.get("/api/impact?club=7%20Iron").json()
     assert 'href="/impact"' in page.text
     assert 'id="impact-canvas"' in page.text and 'role="img"' in page.text
-    assert "coordinate field" in page.text and "not</b> your club" in page.text
+    # A 7 Iron renders over the calibrated iron photo, toe left for a righty.
+    assert "/static/faces/iron.jpg" in page.text
+    assert "Toe is left, heel is right" in page.text
+    assert "78 mm heel to toe" in page.text
     assert "visually gated" not in page.text      # density release is gone
-    assert "Representative" not in page.text      # so is the invented face outline
     assert 'id="impact-toggles"' in page.text
     assert "Centre strikes" in page.text and "All shots" in page.text
     assert 'id="impact-summary-table"' not in page.text
     assert "new-missing" not in page.text
     assert not re.search(r"[:\[,\s](?:NaN|-?Infinity)[,\]\}\s]", page.text)
     assert impact_client.get("/static/impact.js").status_code == 200
-    assert impact_client.get("/static/faces/iron.png").status_code == 404
+    faces = impact_client.get("/static/faces/iron.jpg")
+    assert faces.status_code == 200
+    assert faces.headers["content-type"] == "image/jpeg"
 
     schema = impact_client.get("/api/openapi.json").json()
     params = schema["paths"]["/api/impact"]["get"]["parameters"]
@@ -205,6 +422,50 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
     assert hidden["summary"]["shots"] == 1
     assert hidden["summary"]["all_strikes"] == 0
     assert hidden["points"] == []
+
+
+def test_impact_toolbars_carry_scope_club_and_mode_through_every_control(
+        impact_client):
+    """Changing one control must not silently reset the others.
+
+    Each toolbar used to hand-assemble its own URL from a different subset of
+    the query, so picking a club dropped `scope=latest`, and switching scope
+    dropped the club. Nothing in the page said so: it just quietly widened
+    the data under you.
+    """
+    page = impact_client.get("/impact?scope=latest&club=7%20Iron&mode=all")
+    assert page.status_code == 200
+    html = page.text
+
+    links = set(re.findall(r'href="(/impact\?[^"]*)"', html))
+    selector = re.search(r"id=\"impact-club\"[^>]*location\.href='([^']*)'", html)
+    assert selector, "club selector should build a URL"
+
+    # the club selector keeps the scope it was loaded with
+    assert "scope=latest" in selector.group(1), selector.group(1)
+    assert "mode=all" in selector.group(1), selector.group(1)
+
+    # the mode toggles keep both scope and club
+    mode_links = [u for u in links if "mode=centre" in u and "scope" in u]
+    assert mode_links, f"no mode link kept the scope: {sorted(links)}"
+    for url in mode_links:
+        assert "club=7+Iron" in url or "club=7%20Iron" in url, url
+
+    # the scope toggles keep the club
+    scope_links = [u for u in links if "scope=latest" in u]
+    assert scope_links, f"no scope link found: {sorted(links)}"
+    for url in scope_links:
+        assert "club=7+Iron" in url or "club=7%20Iron" in url, url
+
+    # and an explicit date range survives a club change too
+    ranged = impact_client.get("/impact?from=2026-11-01&to=2026-12-01"
+                               "&club=7%20Iron&mode=all")
+    chooser = re.search(r"id=\"impact-club\"[^>]*location\.href='([^']*)'",
+                        ranged.text)
+    assert "from=2026-11-01" in chooser.group(1), chooser.group(1)
+    assert "to=2026-12-01" in chooser.group(1), chooser.group(1)
+    # scope and an explicit range are mutually exclusive: never emit both
+    assert "scope=latest" not in chooser.group(1), chooser.group(1)
 
 
 def test_empty_and_missing_impact_pages_have_explicit_states(tmp_path):
@@ -253,7 +514,8 @@ def test_raw_archive_seven_iron_strikes_and_page(archived_store, tmp_path):
     assert result["summary"]["centre_strikes"] == 82
     assert result["summary"]["all_strikes"] == 92
     assert result["family"] == "iron"
-    assert result["view"] == "face_grid"
+    assert result["view"] == "club_face"
+    assert result["face"]["url"] == "/static/faces/iron.jpg"
     assert len(result["points"]) == 92
     assert all(p["offset_mm"] is not None for p in result["points"])
 

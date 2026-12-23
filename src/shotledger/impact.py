@@ -1,10 +1,20 @@
 """Club-face strike view shared by the HTML page and the JSON API.
 
 TrackMan stores impact offset and height in metres.  This module prepares raw
-observations and descriptive statistics for a neutral millimetre coordinate
-field: no club-head outline is invented, and positive offset is toward the toe
-with positive height toward the top of the face.  Display coordinates are
-millimetres.
+observations and descriptive statistics in millimetres from face centre, with
+positive offset toward the toe and positive height toward the top of the face.
+
+Strikes are drawn over a photograph of the matching club family — the same
+presentation TrackMan uses, where the face itself is the frame of reference
+rather than an abstract grid.  ``FACES`` carries the millimetre calibration
+for each photo (see ``web/static/faces/faces.json``), so the renderer scales
+dots from measured values and never invents a geometry.  Families without a
+photo (putter, unrecognised names) fall back to the neutral grid described by
+``GRID_EXTENT_MM``.
+
+The photos are right-handed clubs viewed face-on: toe left, heel right.  A
+left-handed player sees that face reversed, so both the artwork and the offset
+axis flip together (see ``_orientation``).
 
 A *centre strike* is contact within ``CENTRE_RADIUS_MM`` (16 mm) radially of
 face centre — the same research-backed default the Gapping view uses.  Centre
@@ -15,32 +25,94 @@ the shared shot panel instead.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable
+from pathlib import Path
 
 import pandas as pd
 
 from .clubs import club_family, sort_clubs
 
-# The renderer uses this same convention: x=offset_mm, screen_y=-height_mm.
-ORIENTATION = {
-    "perspective": "face-on club face",
-    "x": "impact_offset_mm; heel left / toe right; positive offset is toe",
-    "y": "impact_height_mm; screen y = centre_y - height_mm; positive height is high",
-    "units": "millimetres from TrackMan's calculated face centre",
-    "source_fields": {"offset_m": "impact_offset", "height_m": "impact_height"},
-    "conversion": "millimetres = stored metres * 1000",
-}
+FACES_DIR = Path(__file__).parent / "web" / "static" / "faces"
+FACES_URL = "/static/faces"
+
+
+def _load_faces() -> dict:
+    """Millimetre calibration per club family, keyed as ``club_family`` names.
+
+    Missing or unreadable calibration degrades to the neutral grid rather than
+    breaking the page, since the strike data itself is unaffected.
+    """
+    try:
+        with open(FACES_DIR / "faces.json", encoding="utf-8") as handle:
+            loaded = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    faces = {}
+    for family, entry in loaded.items():
+        try:
+            faces[family] = {
+                "family": family,
+                "url": f"{FACES_URL}/{entry['file']}",
+                "image_px": [int(n) for n in entry["image_px"]],
+                "centre_px": [float(n) for n in entry["centre_px"]],
+                "px_per_mm": float(entry["px_per_mm"]),
+                "face_mm": [float(n) for n in entry["face_mm"]],
+                # Face edges as signed millimetres from centre
+                # [left, top, right, bottom].  Deliberately not symmetric: on
+                # an iron or wedge the ball is delivered around the fourth
+                # groove up, well below and heelward of the blade's middle, so
+                # a box centred on the sweet spot would run off the sole.
+                "face_bounds_mm": [float(n) for n in entry["face_bounds_mm"]],
+                # Where the club should be struck, as [offset_mm, height_mm]
+                # from centre, or None where that is centre itself.  On an
+                # iron or wedge the ball is delivered around the fourth
+                # groove up, below TrackMan's zero.  It is a coaching target
+                # only and never moves a dot: the archive proves zero is the
+                # geometric centre (a 104-yard wedge measured 25.1 mm low,
+                # which the fourth groove has no room for).
+                "target_mm": ([float(n) for n in entry["target_mm"]]
+                              if entry.get("target_mm") else None),
+                "target_note": entry.get("target_note") or "",
+            }
+        except (KeyError, TypeError, ValueError):
+            continue  # a malformed entry falls back to the grid
+    return faces
+
+
+FACES = _load_faces()
 
 CENTRE_RADIUS_MM = 16.0
 MODES = ("centre", "all")
 DEFAULT_MODE = "centre"
 
-# Extent of the neutral coordinate field drawn behind the dots (millimetres
-# from face centre in every direction).  It is a plain measurement grid, not
-# a claim about any club head's shape.
+# Extent of the neutral coordinate field drawn when a club family has no
+# photo.  It is a plain measurement grid, not a claim about any club's shape.
 GRID_EXTENT_MM = 60.0
 GRID_STEP_MM = 10.0
+
+
+def _orientation(mirror: bool) -> dict:
+    """Describe the drawing convention for the handedness being rendered.
+
+    ``mirror`` is True for a left-handed player, whose face reads toe-right.
+    Only the drawing direction changes; stored offsets keep their TrackMan
+    meaning, where positive is always toward the toe.
+    """
+    return {
+        "perspective": "face-on club face",
+        "toe": "right" if mirror else "left",
+        "x": ("impact_offset_mm; positive offset is toe, drawn toward the "
+              + ("right (heel left)" if mirror else "left (heel right)")),
+        "y": "impact_height_mm; screen y = centre_y - height_mm; positive height is high",
+        "units": "millimetres from TrackMan's calculated face centre",
+        "source_fields": {"offset_m": "impact_offset", "height_m": "impact_height"},
+        "conversion": "millimetres = stored metres * 1000",
+    }
+
+
+ORIENTATION = _orientation(mirror=False)
 
 
 def _number(value):
@@ -142,6 +214,10 @@ def build_impact_view(shots: pd.DataFrame, selected_club: str | None = None,
             continue
         points.append(_shot_record(row, offset_mm, height_mm))
 
+    handedness = _handedness(selected_rows)
+    family = club_family(club)
+    face = _face_for(family, mirror=handedness == "Left")
+
     centre_points = [p for p in points if p["radial_mm"] <= CENTRE_RADIUS_MM]
     shown = centre_points if mode == "centre" else points
 
@@ -166,18 +242,39 @@ def build_impact_view(shots: pd.DataFrame, selected_club: str | None = None,
     return {
         "club": club,
         "clubs": bag,
-        "family": club_family(club),
-        # Neutral measurement field: the grid the dots are drawn on, in
-        # millimetres from face centre. Deliberately no club-head geometry.
+        "family": family,
+        "handedness": handedness,
+        # The calibrated club photo for this family, or None when the family
+        # has no artwork (putter, unrecognised names) and the dots fall back
+        # to the neutral measurement grid below.
+        "face": face,
         "grid": {
             "extent_mm": GRID_EXTENT_MM,
             "step_mm": GRID_STEP_MM,
         },
-        "view": "face_grid",
+        "view": "club_face" if face else "face_grid",
         "mode": mode,
         "modes": list(MODES),
         "centre_radius_mm": CENTRE_RADIUS_MM,
-        "orientation": ORIENTATION,
+        "orientation": _orientation(mirror=handedness == "Left"),
         "points": points,
         "summary": summary,
     }
+
+
+def _handedness(rows: list[dict]) -> str:
+    """The dexterity shared by the selected shots, or "" when ambiguous.
+
+    A bag is overwhelmingly single-handed, but a mixed selection must not
+    silently pick one and mirror the art for half the shots, so it renders in
+    the right-handed default and says nothing.
+    """
+    seen = {str(row.get("handedness") or "").strip().title()
+            for row in rows} - {""}
+    return seen.pop() if len(seen) == 1 else ""
+
+
+def _face_for(family: str | None, mirror: bool) -> dict | None:
+    """Calibrated artwork for a club family, mirrored for a left-hander."""
+    entry = FACES.get(family or "")
+    return {**entry, "mirror": mirror} if entry else None

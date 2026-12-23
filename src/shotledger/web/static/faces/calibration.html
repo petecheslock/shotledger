@@ -1,0 +1,196 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Club face calibration — ShotLedger</title>
+<!--
+  Calibration check for the club face artwork.
+
+  Reads the SAME faces.json and the SAME image files the Impact page uses, so
+  what you see here is the calibration that actually ships, not a copy of it.
+  Serve the app and open /static/faces/calibration.html.
+
+  The point of the overlay: the crosshair must land on the middle of the
+  striking face, and the 16 mm ring must look like a plausible sweet spot. A
+  calibration can be arithmetically self-consistent and still point at the
+  wrong place, which no unit test can catch.
+-->
+<style>
+  body { margin: 0; padding: 24px; background: #11151a; color: #e2e8f0;
+         font: 14px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #94a3b8; margin: 0 0 20px; }
+  .club { margin-bottom: 28px; }
+  .head { display: flex; gap: 16px; align-items: baseline; margin-bottom: 8px; }
+  .head b { font-size: 15px; }
+  .num { color: #94a3b8; font-family: ui-monospace, monospace; font-size: 12px; }
+  canvas { max-width: 100%; border-radius: 8px; background: #0a0a0a; display: block; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 0 0 20px;
+            color: #94a3b8; font-size: 13px; }
+  .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+              margin-right: 5px; vertical-align: -1px; }
+  .err { color: #fca5a5; }
+  label { color: #cbd5e1; margin-right: 14px; }
+</style>
+
+<h1>Club face calibration</h1>
+<p class="hint">Live from <code>faces.json</code>. The crosshair is the face
+centre the Impact page plots against; the solid ring is the 16 mm
+centre-strike radius. Toe is on the left, as shipped.</p>
+
+<div class="legend">
+  <span><i style="background:#38bdf8"></i>face centre</span>
+  <span><i style="background:#ffb020"></i>16 mm centre-strike ring</span>
+  <span><i style="background:#64748b"></i>30 / 45 mm rings</span>
+  <span><i style="background:#ff7a18"></i>±20 / ±40 mm offset (toe−heel)</span>
+  <span><i style="background:#22c55e"></i>±20 / ±40 mm height (low−high)</span>
+  <span><i style="background:#38bdf8"></i>ideal strike target (iron / wedge)</span>
+  <span><label><input type="checkbox" id="box" checked> depicted face bounds</label></span>
+</div>
+
+<p class="hint" style="margin:0 0 8px">
+  <label for="probe">Plot known strikes (<code>offset,height</code> in mm,
+  semicolon separated — positive offset is toe, positive height is high):</label><br>
+  <input id="probe" size="64" style="margin-top:6px;padding:4px 6px"
+         value="0,0; 20,0; -20,0; 0,20; 0,-20">
+  <span id="probe-err" class="err"></span>
+</p>
+
+<div id="out"></div>
+
+<script>
+const RINGS = [[16, "#ffb020", 2.5], [30, "#64748b", 1], [45, "#64748b", 1]];
+const TICKS = [-40, -20, 20, 40];
+
+/* "offset,height; offset,height" -> [[o, h], ...]; bad entries are ignored
+   and reported rather than silently dropped. */
+function parseProbes(text) {
+  const out = [], bad = [];
+  for (const chunk of text.split(";").map(s => s.trim()).filter(Boolean)) {
+    const parts = chunk.split(",").map(s => parseFloat(s.trim()));
+    if (parts.length === 2 && parts.every(Number.isFinite)) out.push(parts);
+    else bad.push(chunk);
+  }
+  return { out, bad };
+}
+
+function drawProbes(g, face, probes) {
+  const [cx, cy] = face.centre_px, ppm = face.px_per_mm;
+  g.font = "600 15px ui-monospace, monospace";
+  for (const [off, hgt] of probes) {
+    const x = cx - off * ppm, y = cy - hgt * ppm;   // toe is -x
+    g.strokeStyle = "#f43f5e"; g.lineWidth = 3;
+    g.beginPath(); g.arc(x, y, 11, 0, Math.PI * 2); g.stroke();
+    g.beginPath();
+    g.moveTo(x - 18, y); g.lineTo(x + 18, y);
+    g.moveTo(x, y - 18); g.lineTo(x, y + 18);
+    g.stroke();
+    const tag = `${off},${hgt}`;
+    g.lineWidth = 4; g.strokeStyle = "rgba(0,0,0,.8)";
+    g.strokeText(tag, x + 16, y - 14);
+    g.fillStyle = "#fecdd3"; g.fillText(tag, x + 16, y - 14);
+  }
+}
+
+function draw(canvas, face, img, showBox, probes) {
+  const [w, h] = face.image_px;
+  canvas.width = w; canvas.height = h;
+  const g = canvas.getContext("2d");
+  g.drawImage(img, 0, 0, w, h);
+
+  const [cx, cy] = face.centre_px, ppm = face.px_per_mm;
+  // Face edges are signed mm from centre and are NOT symmetric: on an iron
+  // the centre sits at the 4th groove, low and heelward of the blade middle.
+  const [bl, bt, br, bb] = face.face_bounds_mm ||
+    [-face.face_mm[0] / 2, -face.face_mm[1] / 2,
+      face.face_mm[0] / 2, face.face_mm[1] / 2];
+
+  if (showBox) {                       // the face the scale is calibrated to
+    g.strokeStyle = "rgba(248,113,113,.9)"; g.lineWidth = 2;
+    g.strokeRect(cx + bl * ppm, cy + bt * ppm, (br - bl) * ppm, (bb - bt) * ppm);
+  }
+  for (const [mm, colour, width] of RINGS) {
+    g.beginPath(); g.strokeStyle = colour; g.lineWidth = width;
+    g.arc(cx, cy, mm * ppm, 0, Math.PI * 2); g.stroke();
+  }
+  g.strokeStyle = "#38bdf8"; g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(cx, 0); g.lineTo(cx, h); g.moveTo(0, cy); g.lineTo(w, cy);
+  g.stroke();
+
+  for (const mm of TICKS) {            // toe is negative screen-x: sign is -1
+    g.fillStyle = "#ff7a18";
+    g.beginPath(); g.arc(cx - mm * ppm, cy, 6, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#22c55e";
+    g.beginPath(); g.arc(cx, cy - mm * ppm, 6, 0, Math.PI * 2); g.fill();
+  }
+  // the ideal strike point, where that differs from TrackMan's zero
+  if (face.target_mm) {
+    const [tOff, tHgt] = face.target_mm;
+    const tx = cx - tOff * ppm, ty = cy - tHgt * ppm;   // toe is -x
+    g.strokeStyle = "#38bdf8"; g.lineWidth = 3;
+    g.setLineDash([6, 6]);
+    g.beginPath(); g.arc(tx, ty, 8 * ppm, 0, Math.PI * 2); g.stroke();
+    g.setLineDash([]);
+    g.beginPath();
+    g.moveTo(tx - 10, ty); g.lineTo(tx + 10, ty);
+    g.moveTo(tx, ty - 10); g.lineTo(tx, ty + 10);
+    g.stroke();
+  }
+  g.fillStyle = "rgba(226,232,240,.9)";
+  g.font = "600 20px system-ui, sans-serif";
+  g.textAlign = "left";  g.fillText("TOE",  12, cy - 10);
+  g.textAlign = "right"; g.fillText("HEEL", w - 12, cy - 10);
+  g.textAlign = "left";
+  if (probes && probes.length) drawProbes(g, face, probes);
+}
+
+(async function () {
+  const out = document.getElementById("out");
+  let faces;
+  try {
+    faces = await (await fetch("faces.json", { cache: "no-store" })).json();
+  } catch (e) {
+    out.innerHTML = `<p class="err">Could not read faces.json: ${e}</p>`;
+    return;
+  }
+  const canvases = [];
+  const probeBox = document.getElementById("probe");
+  const probeErr = document.getElementById("probe-err");
+  const currentProbes = () => {
+    const { out, bad } = parseProbes(probeBox.value);
+    probeErr.textContent = bad.length ? ` ignored: ${bad.join(" | ")}` : "";
+    return out;
+  };
+  for (const [family, face] of Object.entries(faces)) {
+    const wrap = document.createElement("div");
+    wrap.className = "club";
+    wrap.innerHTML = `<div class="head"><b>${family}</b>
+      <span class="num">${face.file} · ${face.image_px.join("×")} px ·
+      centre ${face.centre_px.join(", ")} · ${face.px_per_mm} px/mm ·
+      face ${face.face_mm[0]}×${face.face_mm[1]} mm ·
+      bounds L${face.face_bounds_mm[0]} T${face.face_bounds_mm[1]}
+      R${face.face_bounds_mm[2]} B${face.face_bounds_mm[3]}</span></div>`;
+    const canvas = document.createElement("canvas");
+    wrap.appendChild(canvas);
+    out.appendChild(wrap);
+
+    const img = new Image();
+    img.addEventListener("load", () => {
+      canvases.push({ canvas, face, img });
+      draw(canvas, face, img, document.getElementById("box").checked,
+           currentProbes());
+    });
+    img.addEventListener("error", () => {
+      wrap.insertAdjacentHTML("beforeend",
+        `<p class="err">Missing image: ${face.file}</p>`);
+    });
+    img.src = face.file;
+  }
+  const redraw = () => {
+    const box = document.getElementById("box").checked;
+    const probes = currentProbes();
+    canvases.forEach(c => draw(c.canvas, c.face, c.img, box, probes));
+  };
+  document.getElementById("box").addEventListener("change", redraw);
+  probeBox.addEventListener("input", redraw);
+}());
+</script>
