@@ -1,0 +1,104 @@
+{
+  "driver": {
+    "centre_px": [
+      487.5,
+      305.0
+    ],
+    "face_bounds_mm": [
+      -56.5,
+      -27.72,
+      56.5,
+      27.72
+    ],
+    "face_mm": [
+      113.0,
+      55.4
+    ],
+    "file": "driver.jpg",
+    "image_px": [
+      1092,
+      580
+    ],
+    "px_per_mm": 7.0354,
+    "toe": "left"
+  },
+  "fairway": {
+    "centre_px": [
+      487.5,
+      327.5
+    ],
+    "face_bounds_mm": [
+      -46.0,
+      -16.49,
+      46.0,
+      16.49
+    ],
+    "face_mm": [
+      92.0,
+      33.0
+    ],
+    "file": "fairway.jpg",
+    "image_px": [
+      1092,
+      580
+    ],
+    "px_per_mm": 8.6413,
+    "toe": "left"
+  },
+  "iron": {
+    "centre_px": [
+      433.0,
+      317.5
+    ],
+    "face_bounds_mm": [
+      -47.44,
+      -22.7,
+      30.56,
+      22.7
+    ],
+    "face_mm": [
+      78.0,
+      45.4
+    ],
+    "file": "iron.jpg",
+    "image_px": [
+      1092,
+      570
+    ],
+    "px_per_mm": 7.8205,
+    "target_mm": [
+      -0.19,
+      -8.63
+    ],
+    "target_note": "midpoint of the 4th groove up from the leading edge",
+    "toe": "left"
+  },
+  "wedge": {
+    "centre_px": [
+      406.0,
+      301.5
+    ],
+    "face_bounds_mm": [
+      -41.08,
+      -25.98,
+      33.92,
+      25.98
+    ],
+    "face_mm": [
+      75.0,
+      52.0
+    ],
+    "file": "wedge.jpg",
+    "image_px": [
+      1092,
+      590
+    ],
+    "px_per_mm": 8.3733,
+    "target_mm": [
+      -0.24,
+      -13.67
+    ],
+    "target_note": "midpoint of the 4th groove up from the leading edge",
+    "toe": "left"
+  }
+}

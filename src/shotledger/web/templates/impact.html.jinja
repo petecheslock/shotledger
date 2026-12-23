@@ -27,6 +27,17 @@
   {% else %}Every strike in scope — context for where the centre strikes sit.{% endif %}
   One club at a time. Click a dot to open the shot.
 </p>
+<style>
+  /* The club photographs are shot on near-black, so the panel matches them
+     and the artwork reads as one continuous surface rather than a pasted-in
+     rectangle. Scoped here: no other page renders face art. */
+  #impact-canvas.on-face {
+    background: #0a0a0a;
+    border-radius: 8px;
+    display: block;
+    width: 100%;
+  }
+</style>
 
 {% if not result.summary.strikes %}
   {% if result.summary.all_strikes %}
@@ -56,12 +67,29 @@
     <button type="button" data-toggle="centre" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</button>
     <button type="button" data-toggle="all" class="{{ 'active' if result.mode == 'all' }}">All shots</button>
   </div>
+  {% set toe = result.orientation.toe %}
+  {% set heel = 'right' if toe == 'left' else 'left' %}
   <canvas id="impact-canvas" width="640" height="440" role="img"
-          aria-label="Strike dots on a neutral {{ result.grid.extent_mm | int }} millimetre coordinate grid for {{ result.club }}. Heel is left, toe is right, high is up, low is down. The solid circle marks {{ result.centre_radius_mm | int }} mm from face centre. Solid dots are centre strikes, faded dots are further misses. The summary cards above give median offset, median height and mean miss distance."></canvas>
+          class="{{ 'on-face' if result.face }}"
+          aria-label="Strike dots on {% if result.face %}a photograph of a {{ result.family }} club face{% else %}a neutral {{ result.grid.extent_mm | int }} millimetre coordinate grid{% endif %} for {{ result.club }}. Toe is {{ toe }}, heel is {{ heel }}, high is up, low is down. The circle marks {{ result.centre_radius_mm | int }} mm from face centre. Solid dots are centre strikes, faded dots are further misses. The summary cards above give median offset, median height and mean miss distance."></canvas>
   <p class="muted">
-    A neutral {{ result.grid.extent_mm | int }} mm coordinate field — one grid line every
-    {{ result.grid.step_mm | int }} mm from face centre. This is <b>not</b> your club's face
-    outline; it is a measurement grid, so heel stays left, toe right and high stays up.
+    {% if result.face %}
+      A {{ result.family }} face, scaled so one millimetre of impact offset is one
+      millimetre on the picture ({{ result.face.face_mm[0] | int }} mm heel to toe).
+      The club shown is representative of the family, not your exact model, but the
+      dots are placed from TrackMan's measured offsets. Toe is {{ toe }}, heel is
+      {{ heel }}, high is up.
+      {% if result.face.target_mm %}
+        The dashed blue ring is the {{ result.face.target_note }} — where this club
+        wants to be struck. TrackMan measures from the centre of the face, so the
+        crosshair and the ring are deliberately not the same point.
+      {% endif %}
+    {% else %}
+      A neutral {{ result.grid.extent_mm | int }} mm coordinate field — one grid line every
+      {{ result.grid.step_mm | int }} mm from face centre. No face art ships for
+      {{ result.club or 'this club' }}, so the dots sit on a plain measurement grid.
+      Toe is {{ toe }}, heel is {{ heel }}, high is up.
+    {% endif %}
     Solid dots are within {{ result.centre_radius_mm | int }} mm of centre, faded dots are
     further misses.
     {% if result.mode == 'all' and result.summary.centre_strikes %}
