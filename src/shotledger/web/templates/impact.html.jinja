@@ -1,22 +1,29 @@
 {% extends "base.html.jinja" %}
 {% block title %}Club-face strikes — ShotLedger{% endblock %}
 {% block content %}
+{# Every control changes exactly one parameter and carries the rest. Building
+   each link from its own subset is how scope used to vanish when you picked a
+   club. `dates` and `scoped` are mutually exclusive by construction: the API
+   rejects scope=latest alongside an explicit range. #}
 {% set rng = "" %}{% if date_from %}{% set rng = rng + "&from=" + date_from %}{% elif since %}{% set rng = rng + "&since=" + since %}{% endif %}{% if date_to %}{% set rng = rng + "&to=" + date_to %}{% endif %}
 {% set has_range = date_from or date_to or since or "" %}
+{% set scoped = "&scope=latest" if scope == 'latest' and not has_range else "" %}
+{% set when = scoped + rng %}
+{% set club_q = "&club=" + (result.club | urlencode) if result.club else "" %}
 
 <div class="toolbar">
   <b>Scope:</b>
-  <a href="/impact?mode={{ result.mode }}{{ rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
-  {% if not has_range %}<a href="/impact?mode={{ result.mode }}&scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
+  <a href="/impact?mode={{ result.mode }}{{ club_q }}{{ rng }}" class="{{ 'active' if scope != 'latest' }}">All dates</a>
+  {% if not has_range %}<a href="/impact?mode={{ result.mode }}{{ club_q }}&scope=latest" class="{{ 'active' if scope == 'latest' }}">Latest practice date</a>{% endif %}
 </div>
 
 <div class="toolbar">
   <b>Shots:</b>
-  <a href="/impact?mode=centre{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</a>
-  <a href="/impact?mode=all{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}" class="{{ 'active' if result.mode == 'all' }}">All shots</a>
+  <a href="/impact?mode=centre{{ club_q }}{{ when }}" class="{{ 'active' if result.mode == 'centre' }}">Centre strikes</a>
+  <a href="/impact?mode=all{{ club_q }}{{ when }}" class="{{ 'active' if result.mode == 'all' }}">All shots</a>
   <span style="flex:1"></span>
   <label for="impact-club">Club</label>
-  <select id="impact-club" onchange="if(this.value)location.href='/impact?mode={{ result.mode }}&club='+encodeURIComponent(this.value)+'{{ rng }}';">
+  <select id="impact-club" onchange="if(this.value)location.href='/impact?mode={{ result.mode }}{{ when }}&club='+encodeURIComponent(this.value);">
     {% for name in result.clubs %}<option value="{{ name }}" {% if name == result.club %}selected{% endif %}>{{ name }}</option>{% endfor %}
   </select>
 </div>
@@ -42,7 +49,7 @@
 {% if not result.summary.strikes %}
   {% if result.summary.all_strikes %}
     <p class="panel" role="status">No centre strikes for {{ result.club }} in this scope.
-      <a href="/impact?mode=all{% if result.club %}&club={{ result.club | urlencode }}{% endif %}{{ rng }}">Show all {{ result.summary.all_strikes }} strikes</a> instead.</p>
+      <a href="/impact?mode=all{{ club_q }}{{ when }}">Show all {{ result.summary.all_strikes }} strikes</a> instead.</p>
   {% elif result.summary.shots %}
     <p class="panel" role="status">Impact data is unavailable for these {{ result.summary.shots }}
       shot{% if result.summary.shots != 1 %}s{% endif %}: the impact coordinates are missing or not numeric.</p>

@@ -424,6 +424,50 @@ def test_impact_api_page_filters_openapi_static_and_hidden_shots(impact_client):
     assert hidden["points"] == []
 
 
+def test_impact_toolbars_carry_scope_club_and_mode_through_every_control(
+        impact_client):
+    """Changing one control must not silently reset the others.
+
+    Each toolbar used to hand-assemble its own URL from a different subset of
+    the query, so picking a club dropped `scope=latest`, and switching scope
+    dropped the club. Nothing in the page said so: it just quietly widened
+    the data under you.
+    """
+    page = impact_client.get("/impact?scope=latest&club=7%20Iron&mode=all")
+    assert page.status_code == 200
+    html = page.text
+
+    links = set(re.findall(r'href="(/impact\?[^"]*)"', html))
+    selector = re.search(r"id=\"impact-club\"[^>]*location\.href='([^']*)'", html)
+    assert selector, "club selector should build a URL"
+
+    # the club selector keeps the scope it was loaded with
+    assert "scope=latest" in selector.group(1), selector.group(1)
+    assert "mode=all" in selector.group(1), selector.group(1)
+
+    # the mode toggles keep both scope and club
+    mode_links = [u for u in links if "mode=centre" in u and "scope" in u]
+    assert mode_links, f"no mode link kept the scope: {sorted(links)}"
+    for url in mode_links:
+        assert "club=7+Iron" in url or "club=7%20Iron" in url, url
+
+    # the scope toggles keep the club
+    scope_links = [u for u in links if "scope=latest" in u]
+    assert scope_links, f"no scope link found: {sorted(links)}"
+    for url in scope_links:
+        assert "club=7+Iron" in url or "club=7%20Iron" in url, url
+
+    # and an explicit date range survives a club change too
+    ranged = impact_client.get("/impact?from=2026-11-01&to=2026-12-01"
+                               "&club=7%20Iron&mode=all")
+    chooser = re.search(r"id=\"impact-club\"[^>]*location\.href='([^']*)'",
+                        ranged.text)
+    assert "from=2026-11-01" in chooser.group(1), chooser.group(1)
+    assert "to=2026-12-01" in chooser.group(1), chooser.group(1)
+    # scope and an explicit range are mutually exclusive: never emit both
+    assert "scope=latest" not in chooser.group(1), chooser.group(1)
+
+
 def test_empty_and_missing_impact_pages_have_explicit_states(tmp_path):
     empty = TestClient(create_app(tmp_path))
     response = empty.get("/impact")
